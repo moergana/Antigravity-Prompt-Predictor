@@ -1,6 +1,6 @@
 {
   "name": "antigravity-prompt-predictor",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Predicts editable next-prompt suggestions for Google Antigravity with built-in, subscription (agy CLI), and custom API modes.",
@@ -9,6 +9,7 @@
     "build:backend": "node scripts/build-backend.mjs",
     "build:ui": "vite build --config ui/vite.config.ts",
     "stage": "node scripts/stage-plugin.mjs",
+    "pack:release": "pnpm build && node scripts/pack-release.mjs",
     "deploy:local": "pnpm build && node scripts/install-local.mjs && agy plugin validate dist/plugin --strict",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

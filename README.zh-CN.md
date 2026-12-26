@@ -69,11 +69,31 @@
 ## 安装与使用
 
 ### 环境要求
-- **Node.js** `>= 20` 与 **pnpm**
+- **Node.js** `>= 20`
 - **Google Antigravity**（App / CLI / IDE）
 - *（可选，默认订阅模型模式所需）* 本机已安装并登录 `agy` CLI
+- *（仅从源码自行编译时需要）* **pnpm**
 
-### 本地构建与安装
+### 方式一：下载预编译 Release 包安装（推荐 · 免编译）
+
+预编译包不含任何 `node_modules` 与平台二进制扩展，**一份压缩包即可在 Windows / macOS / Linux 全平台通用**：
+
+1. 前往 [GitHub Releases](https://github.com/moergana/Antigravity-Prompt-Predictor/releases/latest) 下载最新的 `prompt-predictor-v*.zip`；
+2. 解压到 Antigravity 插件目录，使 `plugin.json` 位于 `.../plugins/prompt-predictor/plugin.json`：
+   - **Windows（PowerShell）**：
+     ```powershell
+     New-Item -ItemType Directory -Force "$env:USERPROFILE\.gemini\config\plugins" | Out-Null
+     Expand-Archive -Path .\prompt-predictor-v0.2.0.zip -DestinationPath "$env:USERPROFILE\.gemini\config\plugins" -Force
+     ```
+     *(也可以直接手动解压压缩包，将里面的 `prompt-predictor` 文件夹复制到 `%USERPROFILE%\.gemini\config\plugins\`。)*
+   - **macOS / Linux**：
+     ```bash
+     mkdir -p ~/.gemini/config/plugins
+     unzip -o prompt-predictor-v0.2.0.zip -d ~/.gemini/config/plugins/
+     ```
+3. 打开 Antigravity 即可自动识别插件（若从旧版本覆盖升级，请在 **Plugins → Installed → Prompt Predictor → MCP → ⋮ → Restart** 重启一次 MCP 服务，或重启 Antigravity）。
+
+### 方式二：从源码本地构建与安装
 
 ```bash
 git clone https://github.com/moergana/Antigravity-Prompt-Predictor.git
@@ -107,6 +127,9 @@ pnpm test
 
 # 构建并生成纯净插件包至 dist/plugin/
 pnpm build
+
+# 打包跨平台预编译 Release 压缩包与 SHA256 校验文件至 dist/release/
+pnpm pack:release
 
 # 执行官方严格插件校验
 pnpm validate

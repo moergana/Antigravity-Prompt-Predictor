@@ -435,7 +435,7 @@ export function useMcpApp() {
   }
 
   onMounted(async () => {
-    app = new App({ name: 'Prompt Predictor', version: '0.1.0' }, {});
+    app = new App({ name: 'Prompt Predictor', version: '0.2.0' }, {});
 
     app.ontoolresult = (result) => {
       if (result.structuredContent) {

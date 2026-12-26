@@ -69,11 +69,30 @@ Context-aware **next-prompt prediction** for **Google Antigravity** — inspired
 ## Installation & Usage
 
 ### Prerequisites
-- **Node.js** `>= 20` and **pnpm**
+- **Node.js** `>= 20`
 - **Google Antigravity** (App / CLI / IDE)
 - *(Optional, for default Subscription mode)* Local `agy` CLI installed and signed in
+- *(Only needed if building from source)* **pnpm**
 
-### Build & Install Locally
+### Option 1: Install Prebuilt Release (Recommended · No Compilation)
+
+The prebuilt archive contains zero `node_modules` and zero native binaries — one universal `.zip` works across **Windows, macOS, and Linux**:
+
+1. Download the latest `prompt-predictor-v*.zip` from [GitHub Releases](https://github.com/moergana/Antigravity-Prompt-Predictor/releases/latest).
+2. Extract it into your Antigravity plugins folder so `plugin.json` is located at `.../plugins/prompt-predictor/plugin.json`:
+   - **Windows (PowerShell)**:
+     ```powershell
+     New-Item -ItemType Directory -Force "$env:USERPROFILE\.gemini\config\plugins" | Out-Null
+     Expand-Archive -Path .\prompt-predictor-v0.2.0.zip -DestinationPath "$env:USERPROFILE\.gemini\config\plugins" -Force
+     ```
+   - **macOS / Linux**:
+     ```bash
+     mkdir -p ~/.gemini/config/plugins
+     unzip -o prompt-predictor-v0.2.0.zip -d ~/.gemini/config/plugins/
+     ```
+3. Open Antigravity (if upgrading from an older version, restart the MCP server under **Plugins → Installed → Prompt Predictor → MCP → ⋮ → Restart** or restart Antigravity).
+
+### Option 2: Build & Install from Source
 
 ```bash
 git clone https://github.com/moergana/Antigravity-Prompt-Predictor.git
@@ -107,6 +126,9 @@ pnpm test
 
 # Build & stage clean plugin bundle to dist/plugin/
 pnpm build
+
+# Package cross-platform prebuilt ZIP + SHA256SUMS.txt into dist/release/
+pnpm pack:release
 
 # Validate staged plugin strictly
 pnpm validate

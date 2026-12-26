@@ -12,6 +12,7 @@ const filesToCopy = [
   'mcp_config.json',
   'hooks.json',
   'README.md',
+  'LICENSE',
   'assets',
   'dist/hook',
   'dist/server',

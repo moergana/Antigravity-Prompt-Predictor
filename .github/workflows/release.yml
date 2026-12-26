@@ -1,0 +1,95 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck & Unit Tests
+        run: |
+          pnpm typecheck
+          pnpm test
+
+      - name: Verify tag matches package version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          TAG_NAME="${GITHUB_REF#refs/tags/}"
+          PKG_VER="$(node -p "require('./package.json').version")"
+          if [ "$TAG_NAME" != "v$PKG_VER" ]; then
+            echo "Tag $TAG_NAME does not match package.json version v$PKG_VER"
+            exit 1
+          fi
+
+      - name: Build & pack prebuilt plugin archive
+        run: pnpm pack:release
+
+      - name: Prepare release notes
+        id: meta
+        run: |
+          PKG_VER="$(node -p "require('./package.json').version")"
+          TAG_NAME="v${PKG_VER}"
+          ARCHIVE="prompt-predictor-${TAG_NAME}.zip"
+          echo "tag=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "archive=${ARCHIVE}" >> "$GITHUB_OUTPUT"
+          cat <<EOF > release-notes.md
+          ## Quick Install (Prebuilt · No Compilation Required)
+
+          Requires **Node.js >= 20** and **Google Antigravity**.
+
+          1. Download \`${ARCHIVE}\` below.
+          2. Extract it directly into your Antigravity plugins directory so \`plugin.json\` lives at \`.../plugins/prompt-predictor/plugin.json\`:
+             - **Windows (PowerShell)**:
+               \`\`\`powershell
+               New-Item -ItemType Directory -Force "\$env:USERPROFILE\\.gemini\\config\\plugins" | Out-Null
+               Expand-Archive -Path .\\${ARCHIVE} -DestinationPath "\$env:USERPROFILE\\.gemini\\config\\plugins" -Force
+               \`\`\`
+             - **macOS / Linux**:
+               \`\`\`bash
+               mkdir -p ~/.gemini/config/plugins
+               unzip -o ${ARCHIVE} -d ~/.gemini/config/plugins/
+               \`\`\`
+          3. Open Antigravity, click **\`+\`** in the right side pane, and select **Prompt Predictor**.
+
+          > Updating from an older version? After overwriting the folder, restart the MCP server in **Plugins → Installed → Prompt Predictor → MCP → ⋮ → Restart** (or restart Antigravity).
+          EOF
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/release/* --clobber
+          else
+            gh release create "$TAG" dist/release/* \
+              --title "Prompt Predictor ${TAG}" \
+              --notes-file release-notes.md \
+              --generate-notes
+          fi
