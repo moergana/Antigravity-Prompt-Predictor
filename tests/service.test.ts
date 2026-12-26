@@ -74,6 +74,7 @@ describe('PromptPredictorService multi-session isolation', () => {
     const stateDefault = service.getPanelState();
     expect(stateDefault.activeConversationId).toBe('conv-b');
     expect(stateDefault.sessions).toHaveLength(2);
+    expect(stateDefault.sessions[0]?.recentContent).toBe('优化打包速度');
     expect(stateDefault.prediction.suggestions).toHaveLength(2);
 
     const stateA = service.getPanelState('conv-a');

@@ -22,30 +22,28 @@
   --pp-dark-border: #2c3340;
   --pp-light-border-soft: #e8ebf0;
   --pp-dark-border-soft: #232934;
-  --pp-light-accent: #4f46e5;
-  --pp-dark-accent: #818cf8;
-  --pp-light-accent-bg: rgba(79, 70, 229, 0.1);
-  --pp-dark-accent-bg: rgba(129, 140, 248, 0.16);
-  --pp-light-accent-text: #3730a3;
-  --pp-dark-accent-text: #c7d2fe;
+  --pp-light-accent: #3b6ff5;
+  --pp-dark-accent: #7aa2ff;
+  --pp-light-accent-bg: rgba(59, 111, 245, 0.11);
+  --pp-dark-accent-bg: rgba(122, 162, 255, 0.16);
+  --pp-light-accent-text: #2554cc;
+  --pp-dark-accent-text: #b9d0ff;
   --pp-light-danger-bg: rgba(220, 38, 38, 0.1);
   --pp-dark-danger-bg: rgba(239, 68, 68, 0.14);
   --pp-light-danger-text: #b91c1c;
   --pp-dark-danger-text: #fca5a5;
-  --pp-light-danger-border: rgba(220, 38, 38, 0.35);
-  --pp-dark-danger-border: rgba(239, 68, 68, 0.38);
-  --pp-light-warn-bg: rgba(217, 119, 6, 0.12);
+  --pp-light-danger-border: rgba(220, 38, 38, 0.3);
+  --pp-dark-danger-border: rgba(239, 68, 68, 0.34);
+  --pp-light-warn-bg: rgba(217, 119, 6, 0.11);
   --pp-dark-warn-bg: rgba(245, 158, 11, 0.14);
   --pp-light-warn-text: #92400e;
   --pp-dark-warn-text: #fcd34d;
-  --pp-light-warn-border: rgba(217, 119, 6, 0.35);
-  --pp-dark-warn-border: rgba(245, 158, 11, 0.36);
+  --pp-light-warn-border: rgba(217, 119, 6, 0.3);
+  --pp-dark-warn-border: rgba(245, 158, 11, 0.32);
   --pp-light-success-bg: rgba(22, 163, 74, 0.12);
   --pp-dark-success-bg: rgba(34, 197, 94, 0.14);
-  --pp-light-success-text: #166534;
+  --pp-light-success-text: #15803d;
   --pp-dark-success-text: #86efac;
-  --pp-light-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
-  --pp-dark-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
 
   /* Active fallback values (light default; overridden by dark rules or light-dark()) */
   --pp-fb-bg: var(--pp-light-bg);
@@ -69,7 +67,6 @@
   --pp-fb-warn-border: var(--pp-light-warn-border);
   --pp-fb-success-bg: var(--pp-light-success-bg);
   --pp-fb-success-text: var(--pp-light-success-text);
-  --pp-shadow-popover: var(--pp-light-shadow);
 
   /* Semantic tokens always prioritize Antigravity host CSS variables first */
   --pp-bg: var(--color-background-primary, var(--pp-fb-bg));
@@ -94,11 +91,50 @@
   --pp-warn-border: var(--color-border-warning, var(--pp-fb-warn-border));
   --pp-success-bg: var(--color-background-success, var(--pp-fb-success-bg));
   --pp-success-text: var(--color-text-success, var(--pp-fb-success-text));
-  --pp-font: var(--font-sans, -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif);
-  --pp-font-mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+
+  /* Usage-Monitor-inspired layered surface & elevation tokens (light default) */
+  --pp-canvas: color-mix(in srgb, var(--pp-bg) 95.5%, var(--pp-text) 4.5%);
+  --pp-card: var(--pp-bg);
+  --pp-card-hover: color-mix(in srgb, var(--pp-card) 96%, var(--pp-accent) 4%);
+  --pp-card-shadow: 0 1px 2px rgb(15 23 42 / 0.045), 0 4px 12px rgb(15 23 42 / 0.032);
+  --pp-card-shadow-hover: 0 2px 6px rgb(15 23 42 / 0.065), 0 8px 20px rgb(15 23 42 / 0.05);
+  --pp-hairline: color-mix(in srgb, var(--pp-text) 8.5%, transparent);
+  --pp-hairline-strong: color-mix(in srgb, var(--pp-text) 14%, transparent);
+  --pp-fill-subtle: color-mix(in srgb, var(--pp-text) 4.8%, transparent);
+  --pp-fill-hover: color-mix(in srgb, var(--pp-text) 8.5%, transparent);
+  --pp-fill-active: color-mix(in srgb, var(--pp-text) 12.5%, transparent);
+  --pp-track-bg: color-mix(in srgb, var(--pp-text) 5.5%, transparent);
+  --pp-glider-bg: var(--pp-bg);
+  --pp-glider-shadow: 0 1px 2px rgb(15 23 42 / 0.09), 0 1px 1px rgb(15 23 42 / 0.045);
+  --pp-accent-soft: color-mix(in srgb, var(--pp-accent) 12%, transparent);
+  --pp-accent-soft-hover: color-mix(in srgb, var(--pp-accent) 18%, transparent);
+  --pp-accent-ring: color-mix(in srgb, var(--pp-accent) 38%, transparent);
+  --pp-focus-ring: 0 0 0 2px color-mix(in srgb, var(--pp-accent) 42%, transparent);
+  --pp-shadow-popover: 0 10px 28px rgb(15 23 42 / 0.13), 0 2px 8px rgb(15 23 42 / 0.06);
+  --pp-shadow-toast: 0 12px 30px rgb(15 23 42 / 0.14), 0 2px 8px rgb(15 23 42 / 0.07);
+  --pp-shimmer-highlight: rgb(255 255 255 / 0.52);
+
+  /* Radii */
+  --pp-radius-pill: 999px;
+  --pp-radius-lg: 12px;
+  --pp-radius-md: 10px;
+  --pp-radius-sm: 7px;
+  --pp-radius-xs: 5px;
+
+  /* Typography */
+  --pp-font: var(--font-sans, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif);
+  --pp-font-mono: var(--font-mono, ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace);
+
+  /* Motion system (Usage Monitor curves) */
+  --pp-ease-modern: cubic-bezier(0.16, 1, 0.3, 1);
+  --pp-ease-fast: cubic-bezier(0.22, 1, 0.36, 1);
+  --pp-dur-instant: 100ms;
+  --pp-dur-fast: 165ms;
+  --pp-dur-normal: 230ms;
+  --pp-dur-slow: 320ms;
 
   accent-color: var(--pp-accent);
-  scrollbar-color: var(--pp-border) transparent;
+  scrollbar-color: color-mix(in srgb, var(--pp-text-secondary) 28%, transparent) transparent;
 }
 
 :root[data-theme='light'] {
@@ -128,7 +164,27 @@
   --pp-fb-warn-border: var(--pp-dark-warn-border);
   --pp-fb-success-bg: var(--pp-dark-success-bg);
   --pp-fb-success-text: var(--pp-dark-success-text);
-  --pp-shadow-popover: var(--pp-dark-shadow);
+
+  /* Dark layered surfaces */
+  --pp-canvas: var(--pp-bg);
+  --pp-card: var(--pp-surface);
+  --pp-card-hover: color-mix(in srgb, var(--pp-surface) 92%, var(--pp-text) 8%);
+  --pp-card-shadow: none;
+  --pp-card-shadow-hover: 0 4px 16px rgb(0 0 0 / 0.22);
+  --pp-hairline: color-mix(in srgb, var(--pp-text) 8%, transparent);
+  --pp-hairline-strong: color-mix(in srgb, var(--pp-text) 14%, transparent);
+  --pp-fill-subtle: color-mix(in srgb, var(--pp-text) 5.5%, transparent);
+  --pp-fill-hover: color-mix(in srgb, var(--pp-text) 9.5%, transparent);
+  --pp-fill-active: color-mix(in srgb, var(--pp-text) 14%, transparent);
+  --pp-track-bg: color-mix(in srgb, var(--pp-text) 5%, transparent);
+  --pp-glider-bg: color-mix(in srgb, var(--pp-accent) 18%, var(--pp-surface-alt));
+  --pp-glider-shadow: none;
+  --pp-accent-soft: color-mix(in srgb, var(--pp-accent) 16%, transparent);
+  --pp-accent-soft-hover: color-mix(in srgb, var(--pp-accent) 23%, transparent);
+  --pp-shadow-popover: 0 12px 32px rgb(0 0 0 / 0.48), 0 2px 8px rgb(0 0 0 / 0.28);
+  --pp-shadow-toast: 0 14px 36px rgb(0 0 0 / 0.5), 0 2px 10px rgb(0 0 0 / 0.28);
+  --pp-shimmer-bg: color-mix(in srgb, var(--pp-text) 9.5%, transparent);
+  --pp-shimmer-highlight: rgb(255 255 255 / 0.14);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -154,7 +210,26 @@
     --pp-fb-warn-border: var(--pp-dark-warn-border);
     --pp-fb-success-bg: var(--pp-dark-success-bg);
     --pp-fb-success-text: var(--pp-dark-success-text);
-    --pp-shadow-popover: var(--pp-dark-shadow);
+
+    --pp-canvas: var(--pp-bg);
+    --pp-card: var(--pp-surface);
+    --pp-card-hover: color-mix(in srgb, var(--pp-surface) 92%, var(--pp-text) 8%);
+    --pp-card-shadow: none;
+    --pp-card-shadow-hover: 0 4px 16px rgb(0 0 0 / 0.22);
+    --pp-hairline: color-mix(in srgb, var(--pp-text) 8%, transparent);
+    --pp-hairline-strong: color-mix(in srgb, var(--pp-text) 14%, transparent);
+    --pp-fill-subtle: color-mix(in srgb, var(--pp-text) 5.5%, transparent);
+    --pp-fill-hover: color-mix(in srgb, var(--pp-text) 9.5%, transparent);
+    --pp-fill-active: color-mix(in srgb, var(--pp-text) 14%, transparent);
+    --pp-track-bg: color-mix(in srgb, var(--pp-text) 5%, transparent);
+    --pp-glider-bg: color-mix(in srgb, var(--pp-accent) 18%, var(--pp-surface-alt));
+    --pp-glider-shadow: none;
+    --pp-accent-soft: color-mix(in srgb, var(--pp-accent) 16%, transparent);
+    --pp-accent-soft-hover: color-mix(in srgb, var(--pp-accent) 23%, transparent);
+    --pp-shadow-popover: 0 12px 32px rgb(0 0 0 / 0.48), 0 2px 8px rgb(0 0 0 / 0.28);
+    --pp-shadow-toast: 0 14px 36px rgb(0 0 0 / 0.5), 0 2px 10px rgb(0 0 0 / 0.28);
+    --pp-shimmer-bg: color-mix(in srgb, var(--pp-text) 9.5%, transparent);
+    --pp-shimmer-highlight: rgb(255 255 255 / 0.14);
   }
 }
 
@@ -195,12 +270,15 @@ body,
   padding: 0;
   height: 100%;
   width: 100%;
-  background: var(--pp-bg);
+  background: var(--pp-canvas);
   color: var(--pp-text);
   font-family: var(--pp-font);
   font-size: 13px;
-  line-height: 1.5;
+  line-height: 1.48;
+  font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overflow: hidden;
 }
 
 button,
@@ -209,11 +287,22 @@ select,
 textarea {
   font-family: inherit;
   font-size: inherit;
+  line-height: inherit;
+  font-variant-numeric: inherit;
   color: inherit;
 }
 
+button:focus:not(:focus-visible) {
+  outline: none;
+}
+
+:where(button, input, select, textarea, [tabindex]):focus-visible {
+  outline: none;
+  box-shadow: var(--pp-focus-ring);
+}
+
 select option {
-  background-color: var(--pp-bg);
+  background-color: var(--pp-card);
   color: var(--pp-text);
 }
 
@@ -221,75 +310,142 @@ select option {
   color: var(--pp-text-tertiary);
 }
 
-@supports not (scrollbar-color: auto) {
-  ::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
-  }
-
-  ::-webkit-scrollbar-thumb {
-    background: var(--pp-border);
-    border-radius: 999px;
-  }
-
-  ::-webkit-scrollbar-track {
-    background: transparent;
-  }
+/* Refined thin scrollbars */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
 }
 
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--pp-text-secondary) 24%, transparent);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--pp-text-secondary) 44%, transparent);
+}
+
+/* Reusable buttons (borderless subtle fills + tactile scale feedback) */
 .pp-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 5px;
-  padding: 6px 11px;
-  border-radius: 7px;
-  border: 1px solid var(--pp-border);
-  background: var(--pp-surface);
+  min-height: 28px;
+  padding: 4px 11px;
+  border-radius: var(--pp-radius-sm);
+  border: 1px solid transparent;
+  background: var(--pp-fill-subtle);
   color: var(--pp-text);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+  user-select: none;
   white-space: nowrap;
+  transition:
+    background-color var(--pp-dur-fast) var(--pp-ease-modern),
+    border-color var(--pp-dur-fast) var(--pp-ease-modern),
+    color var(--pp-dur-fast) var(--pp-ease-modern),
+    opacity var(--pp-dur-fast) var(--pp-ease-modern),
+    transform 130ms var(--pp-ease-modern);
 }
 
 .pp-btn:hover:not(:disabled) {
-  background: var(--pp-surface-alt);
-  border-color: var(--pp-accent);
+  background: var(--pp-fill-hover);
+}
+
+.pp-btn:active:not(:disabled) {
+  transform: scale(0.965);
 }
 
 .pp-btn:disabled {
-  opacity: 0.48;
+  opacity: 0.45;
   cursor: not-allowed;
 }
 
 .pp-btn-primary {
   background: var(--pp-inverse-bg);
-  border-color: var(--pp-inverse-bg);
   color: var(--pp-inverse-text);
+  font-weight: 600;
 }
 
 .pp-btn-primary:hover:not(:disabled) {
   background: var(--pp-inverse-bg);
-  border-color: var(--pp-inverse-bg);
-  opacity: 0.88;
+  opacity: 0.9;
+}
+
+.pp-btn-accent {
+  background: var(--pp-accent-soft);
+  color: var(--pp-accent-text);
+  font-weight: 600;
+}
+
+.pp-btn-accent:hover:not(:disabled) {
+  background: var(--pp-accent-soft-hover);
 }
 
 .pp-btn-ghost {
   background: transparent;
-  border-color: transparent;
+  color: var(--pp-text-secondary);
 }
 
 .pp-btn-ghost:hover:not(:disabled) {
-  background: var(--pp-surface-alt);
-  border-color: var(--pp-border-soft);
+  background: var(--pp-fill-subtle);
+  color: var(--pp-text);
 }
 
 .pp-btn-sm {
-  padding: 4px 8px;
+  min-height: 24px;
+  padding: 2px 8px;
   font-size: 11.5px;
-  border-radius: 6px;
+  border-radius: var(--pp-radius-sm);
+}
+
+.pp-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 26px;
+  min-width: 26px;
+  padding: 0 6px;
+  border-radius: var(--pp-radius-sm);
+  border: 1px solid transparent;
+  background: var(--pp-fill-subtle);
+  color: var(--pp-text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+  transition:
+    background-color var(--pp-dur-fast) var(--pp-ease-modern),
+    color var(--pp-dur-fast) var(--pp-ease-modern),
+    border-color var(--pp-dur-fast) var(--pp-ease-modern),
+    transform 130ms var(--pp-ease-modern);
+}
+
+.pp-icon-btn:hover:not(:disabled) {
+  background: var(--pp-fill-hover);
+  color: var(--pp-text);
+}
+
+.pp-icon-btn:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.pp-icon-btn.is-active {
+  background: var(--pp-accent-soft);
+  color: var(--pp-accent-text);
+}
+
+.pp-icon-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .pp-badge {
@@ -297,45 +453,248 @@ select option {
   align-items: center;
   gap: 4px;
   padding: 2px 7px;
-  border-radius: 999px;
+  border-radius: var(--pp-radius-pill);
   font-size: 11px;
-  font-weight: 500;
-  background: var(--pp-accent-bg);
+  font-weight: 600;
+  background: var(--pp-accent-soft);
   color: var(--pp-accent-text);
+  white-space: nowrap;
 }
 
 .pp-input,
 .pp-select,
 .pp-textarea {
   width: 100%;
-  padding: 7px 10px;
-  border-radius: 7px;
-  border: 1px solid var(--pp-border);
-  background: var(--pp-bg);
+  min-height: 30px;
+  padding: 5px 10px;
+  border-radius: var(--pp-radius-sm);
+  border: 1px solid var(--pp-hairline);
+  background: var(--pp-fill-subtle);
   color: var(--pp-text);
+  font-size: 12.5px;
   outline: none;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  transition:
+    background-color var(--pp-dur-fast) var(--pp-ease-modern),
+    border-color var(--pp-dur-fast) var(--pp-ease-modern),
+    box-shadow var(--pp-dur-fast) var(--pp-ease-modern);
+}
+
+.pp-input:hover:not(:focus),
+.pp-select:hover:not(:focus),
+.pp-textarea:hover:not(:focus) {
+  background: var(--pp-fill-hover);
 }
 
 .pp-input:focus,
 .pp-select:focus,
 .pp-textarea:focus {
-  border-color: var(--pp-accent);
-  box-shadow: 0 0 0 2px var(--pp-accent-bg);
+  background: var(--pp-card);
+  border-color: var(--pp-accent-ring);
+  box-shadow: var(--pp-focus-ring);
 }
 
-@keyframes pp-pulse {
+/* Keyframes (compositor-friendly transform & opacity) */
+@keyframes pp-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes pp-pulse-dot {
   0%,
   100% {
-    opacity: 0.45;
+    opacity: 1;
+    transform: scale(1);
   }
   50% {
-    opacity: 0.9;
+    opacity: 0.35;
+    transform: scale(0.84);
   }
 }
 
+@keyframes pp-shimmer-sweep {
+  from {
+    transform: translate3d(-100%, 0, 0);
+  }
+  to {
+    transform: translate3d(100%, 0, 0);
+  }
+}
+
+@keyframes pp-card-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.988);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes pp-pop-in {
+  0% {
+    opacity: 0;
+    transform: scale(0.75);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes pp-draft-flash {
+  0% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+  28% {
+    box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--pp-accent) 46%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+/* Shimmer skeleton */
 .pp-skeleton {
-  background: var(--pp-surface-alt);
-  border-radius: 6px;
-  animation: pp-pulse 1.35s ease-in-out infinite;
+  position: relative;
+  overflow: hidden;
+  background: var(--pp-shimmer-bg, var(--pp-fill-hover));
+  border-radius: 5px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .pp-skeleton::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      var(--pp-shimmer-highlight) 50%,
+      transparent 100%
+    );
+    animation: pp-shimmer-sweep 1.45s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    will-change: transform;
+  }
+}
+
+/* Shared Vue transitions */
+.pp-view-enter-active,
+.pp-view-leave-active {
+  transition:
+    opacity 190ms var(--pp-ease-modern),
+    transform 210ms var(--pp-ease-modern);
+}
+
+.pp-view-enter-from {
+  opacity: 0;
+  transform: translate3d(0, 7px, 0);
+}
+
+.pp-view-leave-to {
+  opacity: 0;
+  transform: translate3d(0, -5px, 0);
+}
+
+.pp-fade-slide-enter-active,
+.pp-fade-slide-leave-active {
+  transition:
+    opacity 150ms var(--pp-ease-modern),
+    transform 170ms var(--pp-ease-modern);
+}
+
+.pp-fade-slide-enter-from {
+  opacity: 0;
+  transform: translate3d(0, 4px, 0);
+}
+
+.pp-fade-slide-leave-to {
+  opacity: 0;
+  transform: translate3d(0, -3px, 0);
+}
+
+.pp-collapse-enter-active,
+.pp-collapse-leave-active {
+  transition:
+    opacity 190ms var(--pp-ease-modern),
+    transform 210ms var(--pp-ease-modern);
+}
+
+.pp-collapse-enter-from,
+.pp-collapse-leave-to {
+  opacity: 0;
+  transform: translate3d(0, -6px, 0) scale(0.985);
+}
+
+.pp-toast-enter-active {
+  transition:
+    opacity 180ms var(--pp-ease-modern),
+    transform 260ms var(--pp-ease-modern);
+  transition:
+    opacity 180ms var(--pp-ease-modern),
+    transform 280ms linear(0, 0.45 15%, 1.06 36%, 0.98 58%, 1.01 78%, 1);
+}
+
+.pp-toast-leave-active {
+  transition:
+    opacity 150ms var(--pp-ease-fast),
+    transform 160ms var(--pp-ease-fast);
+}
+
+.pp-toast-enter-from,
+.pp-toast-leave-to {
+  opacity: 0;
+  transform: translate3d(-50%, 10px, 0) scale(0.95);
+}
+
+/* Utility animation helpers */
+.pp-spinning {
+  display: inline-flex;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .pp-spinning {
+    animation: pp-spin 640ms linear infinite;
+  }
+}
+
+/* Reduced motion overrides */
+@media (prefers-reduced-motion: reduce) {
+  .pp-view-enter-from,
+  .pp-view-leave-to,
+  .pp-fade-slide-enter-from,
+  .pp-fade-slide-leave-to,
+  .pp-collapse-enter-from,
+  .pp-collapse-leave-to {
+    transform: none;
+  }
+
+  .pp-toast-enter-from,
+  .pp-toast-leave-to {
+    transform: translate3d(-50%, 0, 0);
+  }
+
+  .pp-view-enter-active,
+  .pp-view-leave-active,
+  .pp-fade-slide-enter-active,
+  .pp-fade-slide-leave-active,
+  .pp-collapse-enter-active,
+  .pp-collapse-leave-active,
+  .pp-toast-enter-active,
+  .pp-toast-leave-active {
+    transition: opacity 100ms ease-out;
+  }
+
+  .pp-btn:active:not(:disabled),
+  .pp-icon-btn:active:not(:disabled) {
+    transform: none;
+  }
 }

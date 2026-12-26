@@ -20,6 +20,11 @@
   },
   "devDependencies": {
     "@modelcontextprotocol/ext-apps": "^1.2.2",
+    "@tiptap/core": "^3.35.3",
+    "@tiptap/extension-placeholder": "^3.35.3",
+    "@tiptap/pm": "^3.35.3",
+    "@tiptap/starter-kit": "^3.35.3",
+    "@tiptap/vue-3": "^3.35.3",
     "@types/node": "^22.13.10",
     "@vitejs/plugin-vue": "^5.2.1",
     "esbuild": "^0.25.1",

@@ -126,6 +126,7 @@ export interface ConversationSessionState {
 export interface ConversationSessionSummary {
   conversationId: string;
   title: string;
+  recentContent?: string;
   status: PredictionStatus;
   suggestionCount: number;
   updatedAt: string;
@@ -157,4 +158,33 @@ export interface ProviderResult {
   suggestions: PromptSuggestion[];
   modelUsed: string;
   latencyMs: number;
+}
+
+export interface WorkspaceFileItem {
+  name: string;
+  relativePath: string;
+  fullPath: string;
+  kind: 'file' | 'dir';
+  ext?: string;
+}
+
+export interface SearchFilesPayload {
+  cwd: string;
+  items: WorkspaceFileItem[];
+}
+
+export type SlashItemSource = 'workspace' | 'user' | 'plugin' | 'builtin' | 'command';
+
+export interface SlashCommandItem {
+  name: string;
+  description: string;
+  kind: 'skill' | 'command';
+  source: SlashItemSource;
+  sourceLabel: string;
+  requiresCopy: boolean;
+}
+
+export interface ListSlashItemsPayload {
+  cwd?: string;
+  items: SlashCommandItem[];
 }

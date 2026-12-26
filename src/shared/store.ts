@@ -1,6 +1,5 @@
 import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
-import { basename } from 'node:path';
 import type {
   ConfigUpdatePatch,
   ConversationSessionState,
@@ -10,6 +9,7 @@ import type {
   SessionStoreState,
   TurnTriggerEvent
 } from './types.js';
+import { resolveConversationDisplayTitle } from './antigravity-meta.js';
 import { getDataPaths } from './paths.js';
 
 const MAX_RETAINED_SESSIONS = 12;
@@ -24,24 +24,11 @@ export function normalizeConversationKey(conversationId?: string): string {
 }
 
 export function deriveSessionTitle(
-  lastUserInput?: string,
+  _lastUserInput?: string,
   cwd?: string,
   conversationId?: string
 ): string {
-  const cleaned = (lastUserInput ?? '').replace(/\s+/g, ' ').trim();
-  if (cleaned) {
-    return cleaned.length > 26 ? `${cleaned.slice(0, 26)}…` : cleaned;
-  }
-  const cwdClean = cwd?.trim();
-  if (cwdClean) {
-    const dirName = basename(cwdClean.replace(/[\\/]+$/, ''));
-    if (dirName) return dirName;
-  }
-  const idClean = conversationId?.trim();
-  if (idClean && idClean !== 'default') {
-    return `会话 ${idClean.slice(0, 8)}`;
-  }
-  return '默认会话';
+  return resolveConversationDisplayTitle({ conversationId, cwd });
 }
 
 function pruneSessions(

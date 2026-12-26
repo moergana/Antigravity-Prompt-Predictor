@@ -18,7 +18,9 @@
     >
       <span class="ms-dot" :class="dotStateClass" aria-hidden="true"></span>
       <span class="ms-trigger-text">{{ triggerLabel }}</span>
-      <span class="ms-chevron" aria-hidden="true">▾</span>
+      <span class="ms-chevron" aria-hidden="true">
+        <AppIcon name="chevron-down" :size="11" :stroke-width="1.8" />
+      </span>
     </button>
 
     <div
@@ -27,7 +29,7 @@
       popover="auto"
       role="dialog"
       aria-label="快捷切换预测模型"
-      class="ms-popover"
+      class="pp-ms-popover"
       :class="{ 'is-fallback-open': !supportsNativePopover && isOpen }"
       @toggle="onPopoverToggle"
     >
@@ -35,136 +37,164 @@
         <span class="ms-pop-title">预测模型与模式</span>
         <button
           type="button"
-          class="pp-btn pp-btn-ghost pp-btn-sm"
+          class="pp-icon-btn ms-refresh-btn"
           :disabled="busy"
           title="重新检测 agy CLI 并刷新可用模型列表"
           @click="$emit('recheck-agy')"
         >
-          刷新
+          <span :class="{ 'pp-spinning': busy }">
+            <AppIcon name="refresh" :size="12" />
+          </span>
+          <span>刷新</span>
         </button>
       </div>
 
-      <div class="ms-mode-tabs" role="group" aria-label="快捷切换运行模式">
-        <button
-          v-for="tab in MODE_TABS"
-          :key="tab.value"
-          type="button"
-          class="ms-mode-tab"
-          :class="{ 'is-active': config.mode === tab.value }"
+      <div class="ms-mode-wrap">
+        <SegmentedControl
+          :model-value="config.mode"
+          :options="MODE_TABS"
+          size="sm"
           :disabled="busy"
-          :aria-pressed="config.mode === tab.value ? 'true' : 'false'"
-          @click="handleModeSwitch(tab.value)"
-        >
-          {{ tab.shortLabel }}
-        </button>
+          aria-label="快捷切换运行模式"
+          @update:model-value="handleModeSwitch"
+        />
       </div>
 
-      <!-- Mode 2: Subscription models via agy CLI -->
-      <div v-if="config.mode === 'subscription'" class="ms-body">
-        <template v-if="agyStatus.models.length > 0">
-          <div v-if="agyStatus.models.length > 6" class="ms-search-wrap">
-            <input
-              v-model="searchQuery"
-              type="search"
-              class="pp-input ms-search-input"
-              placeholder="筛选模型名称或 ID…"
-              aria-label="筛选订阅模型"
-            />
+      <Transition name="pp-fade-slide" mode="out-in">
+        <!-- Mode: Subscription models via agy CLI -->
+        <div v-if="config.mode === 'subscription'" key="subscription" class="ms-body">
+          <template v-if="agyStatus.models.length > 0">
+            <div v-if="agyStatus.models.length > 6" class="ms-search-outer">
+              <div class="ms-search-wrap">
+                <AppIcon name="search" :size="12" class="ms-search-icon" />
+                <input
+                  v-model="searchQuery"
+                  type="search"
+                  class="ms-search-input"
+                  placeholder="筛选模型名称或 ID…"
+                  aria-label="筛选订阅模型"
+                />
+                <button
+                  v-if="searchQuery"
+                  type="button"
+                  class="ms-search-clear"
+                  aria-label="清空搜索"
+                  @click="searchQuery = ''"
+                >
+                  <AppIcon name="x" :size="11" />
+                </button>
+              </div>
+            </div>
+
+            <div class="ms-list" role="listbox" aria-label="订阅可用模型">
+              <button
+                v-for="(item, idx) in filteredModels"
+                :key="item.id"
+                type="button"
+                role="option"
+                class="ms-item"
+                :class="{ 'is-active': activeSubscriptionModelId === item.id }"
+                :aria-selected="activeSubscriptionModelId === item.id ? 'true' : 'false'"
+                :disabled="busy"
+                @click="handleSelectModel(item.id)"
+              >
+                <span class="ms-item-check" aria-hidden="true">
+                  <AppIcon
+                    v-if="activeSubscriptionModelId === item.id"
+                    name="check"
+                    :size="12"
+                    :stroke-width="2"
+                    class="ms-check-icon"
+                  />
+                </span>
+                <span class="ms-item-info">
+                  <span class="ms-item-label">
+                    <span class="ms-item-name">{{ item.label }}</span>
+                    <span v-if="idx === 0 && !searchQuery.trim()" class="ms-item-tag">默认</span>
+                  </span>
+                  <span class="ms-item-id">{{ item.id }}</span>
+                </span>
+              </button>
+
+              <div v-if="filteredModels.length === 0" class="ms-empty">
+                未找到匹配“{{ searchQuery }}”的模型
+              </div>
+            </div>
+          </template>
+
+          <div v-else-if="isCheckingModels" class="ms-notice">
+            <span class="pp-spinning" aria-hidden="true">
+              <AppIcon name="refresh" :size="13" />
+            </span>
+            <span>正在检测本机 agy CLI 并获取可用模型列表…</span>
           </div>
 
-          <div class="ms-list" role="listbox" aria-label="订阅可用模型">
-            <button
-              v-for="(item, idx) in filteredModels"
-              :key="item.id"
-              type="button"
-              role="option"
-              class="ms-item"
-              :class="{ 'is-active': activeSubscriptionModelId === item.id }"
-              :aria-selected="activeSubscriptionModelId === item.id ? 'true' : 'false'"
-              :disabled="busy"
-              @click="handleSelectModel(item.id)"
-            >
-              <span class="ms-item-check" aria-hidden="true">
-                {{ activeSubscriptionModelId === item.id ? '✓' : '' }}
-              </span>
-              <span class="ms-item-info">
-                <span class="ms-item-label">
-                  {{ item.label }}
-                  <span v-if="idx === 0 && !searchQuery.trim()" class="ms-item-tag">默认</span>
-                </span>
-                <span class="ms-item-id">{{ item.id }}</span>
-              </span>
-            </button>
-
-            <div v-if="filteredModels.length === 0" class="ms-empty">
-              未找到匹配“{{ searchQuery }}”的模型
+          <div v-else class="ms-error-box" role="alert">
+            <div class="ms-error-title">
+              <AppIcon name="alert" :size="13" />
+              <span>未能获取到可用模型列表</span>
+            </div>
+            <p class="ms-error-desc">
+              {{ agyStatus.message || '获取模型列表时发生未知错误，请检查 agy CLI 是否已安装并登录。' }}
+            </p>
+            <div class="ms-error-actions">
+              <button type="button" class="pp-btn pp-btn-sm" :disabled="busy" @click="$emit('recheck-agy')">
+                重试获取
+              </button>
+              <button
+                type="button"
+                class="pp-btn pp-btn-sm"
+                :disabled="busy"
+                @click="handleModeSwitch('builtin_panel')"
+              >
+                切至主对话生成
+              </button>
             </div>
           </div>
-        </template>
-
-        <div v-else-if="isCheckingModels" class="ms-notice">
-          正在检测本机 agy CLI 并获取可用模型列表…
         </div>
 
-        <div v-else class="ms-error-box" role="alert">
-          <div class="ms-error-title">未能获取到可用模型列表</div>
-          <p class="ms-error-desc">
-            {{ agyStatus.message || '获取模型列表时发生未知错误，请检查 agy CLI 是否已安装并登录。' }}
-          </p>
-          <div class="ms-error-actions">
-            <button type="button" class="pp-btn pp-btn-sm" :disabled="busy" @click="$emit('recheck-agy')">
-              重试获取
-            </button>
-            <button
-              type="button"
-              class="pp-btn pp-btn-sm"
-              :disabled="busy"
-              @click="handleModeSwitch('builtin_panel')"
-            >
-              切至主对话生成
-            </button>
+        <!-- Mode: Custom API -->
+        <div v-else-if="config.mode === 'custom_api'" key="custom_api" class="ms-body ms-mode-summary">
+          <div class="ms-summary-card">
+            <div class="ms-summary-row">
+              <span class="ms-summary-key">接口协议</span>
+              <span class="ms-summary-val">{{ customProtocolLabel }}</span>
+            </div>
+            <div class="ms-summary-row">
+              <span class="ms-summary-key">当前模型</span>
+              <span class="ms-summary-val ms-mono">{{ config.customApi.model || '未设置' }}</span>
+            </div>
+            <div class="ms-summary-row">
+              <span class="ms-summary-key">API Key</span>
+              <span class="ms-summary-val">
+                {{ config.customApi.hasApiKey ? config.customApi.apiKeyMasked : '未填写（本地接口可留空）' }}
+              </span>
+            </div>
           </div>
+          <button type="button" class="pp-btn pp-btn-accent pp-btn-sm ms-full-btn" @click="handleOpenSettings">
+            修改自定义 API 与模型…
+          </button>
         </div>
-      </div>
 
-      <!-- Mode 3: Custom API -->
-      <div v-else-if="config.mode === 'custom_api'" class="ms-body ms-mode-summary">
-        <div class="ms-summary-row">
-          <span class="ms-summary-key">接口协议</span>
-          <span class="ms-summary-val">{{ customProtocolLabel }}</span>
+        <!-- Built-in main agent modes -->
+        <div v-else :key="config.mode" class="ms-body ms-mode-summary">
+          <p class="ms-summary-desc">
+            <template v-if="config.mode === 'builtin_panel'">
+              当前为 <strong>主对话生成 → 侧边栏草稿箱</strong>：由当前主对话 Agent 直接生成候选提示词并推送到本面板。
+            </template>
+            <template v-else>
+              当前为 <strong>主对话生成 → 原生选择卡片</strong>：由当前主对话 Agent 调用 <code>ask_question</code> 弹出原生选项卡片。
+            </template>
+          </p>
+          <p class="ms-summary-hint">
+            如需指定独立后台轻量模型，可点击上方「订阅模型」或「自定义 API」即时切换。
+          </p>
         </div>
-        <div class="ms-summary-row">
-          <span class="ms-summary-key">当前模型</span>
-          <span class="ms-summary-val ms-mono">{{ config.customApi.model || '未设置' }}</span>
-        </div>
-        <div class="ms-summary-row">
-          <span class="ms-summary-key">API Key</span>
-          <span class="ms-summary-val">
-            {{ config.customApi.hasApiKey ? config.customApi.apiKeyMasked : '未填写（本地接口可留空）' }}
-          </span>
-        </div>
-        <button type="button" class="pp-btn pp-btn-sm ms-full-btn" @click="handleOpenSettings">
-          修改自定义 API 与模型…
-        </button>
-      </div>
-
-      <!-- Built-in main agent modes -->
-      <div v-else class="ms-body ms-mode-summary">
-        <p class="ms-summary-desc">
-          <template v-if="config.mode === 'builtin_panel'">
-            当前为 <strong>主对话生成 → 侧边栏草稿箱</strong>：由当前主对话 Agent 直接生成候选提示词并推送到本面板。
-          </template>
-          <template v-else>
-            当前为 <strong>主对话生成 → 原生选择卡片</strong>：由当前主对话 Agent 调用 <code>ask_question</code> 弹出原生选项卡片。
-          </template>
-        </p>
-        <p class="ms-summary-hint">
-          如需指定独立后台轻量模型，可点击上方「订阅模型」或「自定义 API」即时切换。
-        </p>
-      </div>
+      </Transition>
 
       <div class="ms-pop-foot">
         <button type="button" class="pp-btn pp-btn-ghost pp-btn-sm ms-full-btn" @click="handleOpenSettings">
+          <AppIcon name="sliders" :size="12" />
           打开完整设置…
         </button>
       </div>
@@ -179,12 +209,14 @@ import type {
   PredictorMode,
   PublicPluginConfig
 } from '../../../src/shared/types.js';
+import AppIcon from './AppIcon.vue';
+import SegmentedControl, { type SegmentedOption } from './SegmentedControl.vue';
 
-const MODE_TABS: Array<{ value: PredictorMode; shortLabel: string }> = [
-  { value: 'subscription', shortLabel: '订阅模型' },
-  { value: 'builtin_panel', shortLabel: '侧边栏推送' },
-  { value: 'builtin_ask_question', shortLabel: '原生卡片' },
-  { value: 'custom_api', shortLabel: '自定义 API' }
+const MODE_TABS: Array<SegmentedOption<PredictorMode>> = [
+  { value: 'subscription', label: '订阅模型' },
+  { value: 'builtin_panel', label: '侧边栏' },
+  { value: 'builtin_ask_question', label: '原生卡片' },
+  { value: 'custom_api', label: 'API' }
 ];
 
 const props = defineProps<{
@@ -211,6 +243,35 @@ const searchQuery = ref('');
 
 const supportsNativePopover =
   typeof HTMLElement !== 'undefined' && Object.hasOwn(HTMLElement.prototype, 'popover');
+
+let cachedDisplayTransitionSupport: boolean | undefined;
+
+function canTransitionDisplay(): boolean {
+  if (cachedDisplayTransitionSupport !== undefined) return cachedDisplayTransitionSupport;
+  if (
+    typeof window === 'undefined' ||
+    !window.CSS?.supports?.('transition-behavior', 'allow-discrete') ||
+    !document.body
+  ) {
+    return false;
+  }
+  const probe = document.createElement('div');
+  probe.style.cssText = 'transition: display 1s allow-discrete !important; display: block;';
+  document.body.appendChild(probe);
+  getComputedStyle(probe).display;
+  probe.style.display = 'none';
+  cachedDisplayTransitionSupport = getComputedStyle(probe).display === 'block';
+  probe.remove();
+  return cachedDisplayTransitionSupport;
+}
+
+function supportsTopLayerExit(): boolean {
+  return Boolean(
+    typeof window !== 'undefined' &&
+      window.CSS?.supports?.('overlay', 'auto') &&
+      canTransitionDisplay()
+  );
+}
 
 const isCheckingModels = computed(
   () => props.config.mode === 'subscription' && !props.agyStatus.checkedAt
@@ -285,7 +346,7 @@ const triggerTooltip = computed(() => {
   if (props.config.mode === 'custom_api') {
     return `自定义 API (${customProtocolLabel.value})：${props.config.customApi.model} — 点击查看或切换`;
   }
-  return `点击切换预测模式或模型`;
+  return '点击切换预测模式或模型';
 });
 
 const dotStateClass = computed(() => {
@@ -294,11 +355,23 @@ const dotStateClass = computed(() => {
   return 'is-ok';
 });
 
-function closePopover() {
-  if (supportsNativePopover) {
-    const el = popoverRef.value as (HTMLDivElement & { hidePopover?: () => void }) | null;
+async function closePopover() {
+  const el = popoverRef.value as (HTMLDivElement & { hidePopover?: () => void }) | null;
+  if (supportsNativePopover && el) {
     try {
-      if (el?.matches(':popover-open')) {
+      if (el.matches(':popover-open')) {
+        if (!supportsTopLayerExit()) {
+          el.setAttribute('data-closing', '');
+          const animations = el.getAnimations?.({ subtree: false }) ?? [];
+          if (animations.length > 0) {
+            await Promise.race([
+              Promise.allSettled(animations.map((a) => a.finished)),
+              new Promise((resolve) => window.setTimeout(resolve, 260))
+            ]);
+          }
+          if (!el.hasAttribute('data-closing')) return;
+          el.removeAttribute('data-closing');
+        }
         el.hidePopover?.();
       }
     } catch {
@@ -320,6 +393,9 @@ function handleFallbackToggle() {
 function onPopoverToggle(event: Event) {
   const toggleEvent = event as ToggleEvent;
   const opened = toggleEvent.newState === 'open';
+  if (opened) {
+    popoverRef.value?.removeAttribute('data-closing');
+  }
   isOpen.value = opened;
   if (!opened) {
     searchQuery.value = '';
@@ -328,7 +404,7 @@ function onPopoverToggle(event: Event) {
 
 function handleSelectModel(modelId: string) {
   emit('select-subscription-model', modelId);
-  closePopover();
+  void closePopover();
 }
 
 function handleModeSwitch(mode: PredictorMode) {
@@ -337,7 +413,7 @@ function handleModeSwitch(mode: PredictorMode) {
 }
 
 function handleOpenSettings() {
-  closePopover();
+  void closePopover();
   emit('open-settings');
 }
 
@@ -349,7 +425,7 @@ function onDocumentClickFallback(event: MouseEvent) {
     !popoverRef.value?.contains(target) &&
     !triggerRef.value?.contains(target)
   ) {
-    closePopover();
+    void closePopover();
   }
 }
 
@@ -361,9 +437,98 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   document.removeEventListener('click', onDocumentClickFallback);
-  closePopover();
+  const el = popoverRef.value as (HTMLDivElement & { hidePopover?: () => void }) | null;
+  if (supportsNativePopover && el?.matches?.(':popover-open')) {
+    try {
+      el.hidePopover?.();
+    } catch {
+      // Ignore
+    }
+  }
 });
 </script>
+
+<!-- Keep top-layer @starting-style transitions top-level/unscoped for reliable cascade -->
+<style>
+.pp-ms-popover {
+  padding: 0;
+  border: 1px solid var(--pp-hairline-strong);
+  border-radius: var(--pp-radius-lg);
+  background: var(--pp-card);
+  color: var(--pp-text);
+  box-shadow: var(--pp-shadow-popover);
+  width: min(318px, calc(100vw - 20px));
+  max-height: min(382px, calc(100vh - 96px));
+  overflow: hidden;
+  transform-origin: bottom left;
+  opacity: 0;
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: 195ms;
+  transition-timing-function: var(--pp-ease-modern);
+  transition-behavior: allow-discrete;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .pp-ms-popover {
+    transform: translate3d(0, 6px, 0) scale(0.97);
+  }
+}
+
+.pp-ms-popover:is(:popover-open, .is-fallback-open):where(:not([data-closing])) {
+  display: flex;
+  flex-direction: column;
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .pp-ms-popover:is(:popover-open, .is-fallback-open):where(:not([data-closing])) {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@starting-style {
+  .pp-ms-popover:is(:popover-open, .is-fallback-open):where(:not([data-closing])) {
+    opacity: 0;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .pp-ms-popover:is(:popover-open, .is-fallback-open):where(:not([data-closing])) {
+      transform: translate3d(0, 6px, 0) scale(0.97);
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pp-ms-popover {
+    transition-duration: 100ms;
+  }
+}
+
+@supports not selector(:popover-open) {
+  .pp-ms-popover:not(.is-fallback-open) {
+    display: none;
+  }
+}
+
+@supports (position-area: block-start) {
+  .pp-ms-popover {
+    position-anchor: --pp-model-switcher-trigger;
+    inset: auto;
+    margin: 0 0 7px 0;
+    position-area: block-start span-inline-end;
+    position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline;
+  }
+}
+
+@supports not (position-area: block-start) {
+  .pp-ms-popover {
+    position: fixed;
+    inset: auto 10px 64px 10px;
+    margin: 0;
+    width: auto;
+  }
+}
+</style>
 
 <style scoped>
 .ms-root {
@@ -376,35 +541,39 @@ onBeforeUnmount(() => {
   anchor-name: --pp-model-switcher-trigger;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   max-width: 100%;
   min-width: 0;
-  padding: 4px 8px;
-  border-radius: 6px;
+  height: 25px;
+  padding: 0 8px;
+  border-radius: var(--pp-radius-sm);
   border: 1px solid transparent;
-  background: transparent;
+  background: var(--pp-fill-subtle);
   color: var(--pp-text-secondary);
   font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  transition:
+    background-color var(--pp-dur-fast) var(--pp-ease-modern),
+    border-color var(--pp-dur-fast) var(--pp-ease-modern),
+    color var(--pp-dur-fast) var(--pp-ease-modern),
+    transform 130ms var(--pp-ease-modern);
 }
 
 .ms-trigger:hover,
 .ms-trigger.is-open {
-  background: var(--pp-surface-alt);
-  border-color: var(--pp-border);
+  background: var(--pp-fill-hover);
   color: var(--pp-text);
+}
+
+.ms-trigger:active {
+  transform: scale(0.97);
 }
 
 .ms-trigger.is-error {
   background: var(--pp-danger-bg);
-  border-color: var(--pp-danger-border);
+  border-color: color-mix(in srgb, var(--pp-danger-border) 70%, transparent);
   color: var(--pp-danger-text);
-}
-
-.ms-trigger.is-error:hover {
-  border-color: var(--pp-danger-text);
 }
 
 .ms-dot {
@@ -413,6 +582,7 @@ onBeforeUnmount(() => {
   border-radius: 50%;
   flex-shrink: 0;
   background: var(--pp-accent);
+  transition: background-color var(--pp-dur-fast) var(--pp-ease-modern);
 }
 
 .ms-dot.is-err {
@@ -421,7 +591,12 @@ onBeforeUnmount(() => {
 
 .ms-dot.is-loading {
   background: var(--pp-text-tertiary);
-  animation: pp-pulse 1.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ms-dot.is-loading {
+    animation: pp-pulse-dot 1.15s ease-in-out infinite;
+  }
 }
 
 .ms-trigger-text {
@@ -431,56 +606,14 @@ onBeforeUnmount(() => {
 }
 
 .ms-chevron {
-  font-size: 10px;
+  display: inline-flex;
   flex-shrink: 0;
-  opacity: 0.75;
-  transition: transform 0.14s ease;
+  opacity: 0.72;
+  transition: transform 200ms var(--pp-ease-modern);
 }
 
 .ms-trigger.is-open .ms-chevron {
   transform: rotate(180deg);
-}
-
-.ms-popover {
-  padding: 0;
-  border: 1px solid var(--pp-border);
-  border-radius: 10px;
-  background: var(--pp-surface);
-  color: var(--pp-text);
-  box-shadow: var(--pp-shadow-popover);
-  width: min(312px, calc(100vw - 20px));
-  max-height: min(370px, calc(100vh - 96px));
-  overflow: hidden;
-}
-
-.ms-popover:is(:popover-open, .is-fallback-open) {
-  display: flex;
-  flex-direction: column;
-}
-
-@supports not selector(:popover-open) {
-  .ms-popover:not(.is-fallback-open) {
-    display: none;
-  }
-}
-
-@supports (position-area: block-start) {
-  .ms-popover {
-    position-anchor: --pp-model-switcher-trigger;
-    inset: auto;
-    margin: 0 0 6px 0;
-    position-area: block-start span-inline-end;
-    position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline;
-  }
-}
-
-@supports not (position-area: block-start) {
-  .ms-popover {
-    position: fixed;
-    inset: auto 10px 62px 10px;
-    margin: 0;
-    width: auto;
-  }
 }
 
 .ms-pop-head {
@@ -488,8 +621,8 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 8px 10px 6px;
-  border-bottom: 1px solid var(--pp-border-soft);
+  padding: 9px 10px 7px 11px;
+  border-bottom: 1px solid var(--pp-hairline);
   flex-shrink: 0;
 }
 
@@ -499,41 +632,16 @@ onBeforeUnmount(() => {
   color: var(--pp-text);
 }
 
-.ms-mode-tabs {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 4px;
-  padding: 7px 10px;
-  border-bottom: 1px solid var(--pp-border-soft);
-  background: var(--pp-bg);
-  flex-shrink: 0;
-}
-
-.ms-mode-tab {
-  padding: 4px 4px;
-  border-radius: 6px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--pp-text-secondary);
+.ms-refresh-btn {
+  height: 23px;
+  padding: 0 7px;
   font-size: 11px;
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
-.ms-mode-tab:hover:not(:disabled) {
-  background: var(--pp-surface-alt);
-  color: var(--pp-text);
-}
-
-.ms-mode-tab.is-active {
-  background: var(--pp-accent-bg);
-  border-color: var(--pp-accent-border);
-  color: var(--pp-accent-text);
-  font-weight: 600;
+.ms-mode-wrap {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--pp-hairline);
+  flex-shrink: 0;
 }
 
 .ms-body {
@@ -544,19 +652,73 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 
-.ms-search-wrap {
-  padding: 7px 10px 4px;
+.ms-search-outer {
+  padding: 7px 10px 3px;
   flex-shrink: 0;
 }
 
+.ms-search-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--pp-radius-sm);
+  background: var(--pp-fill-subtle);
+  transition:
+    background-color var(--pp-dur-fast) var(--pp-ease-modern),
+    box-shadow var(--pp-dur-fast) var(--pp-ease-modern);
+}
+
+.ms-search-wrap:focus-within {
+  background: var(--pp-fill-hover);
+  box-shadow: var(--pp-focus-ring);
+}
+
+.ms-search-icon {
+  color: var(--pp-text-tertiary);
+}
+
 .ms-search-input {
-  padding: 5px 8px;
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--pp-text);
   font-size: 12px;
+  outline: none;
+  padding: 0;
+}
+
+.ms-search-input:focus-visible {
+  box-shadow: none;
+}
+
+.ms-search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--pp-text-tertiary);
+  cursor: pointer;
+  transition:
+    background-color var(--pp-dur-instant) var(--pp-ease-fast),
+    color var(--pp-dur-instant) var(--pp-ease-fast);
+}
+
+.ms-search-clear:hover {
+  background: var(--pp-fill-hover);
+  color: var(--pp-text);
 }
 
 .ms-list {
   overflow-y: auto;
-  padding: 4px 6px 6px;
+  padding: 5px 6px 6px;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -565,34 +727,48 @@ onBeforeUnmount(() => {
 .ms-item {
   display: flex;
   align-items: flex-start;
-  gap: 6px;
+  gap: 7px;
   width: 100%;
   padding: 6px 8px;
   border: 1px solid transparent;
-  border-radius: 7px;
+  border-radius: var(--pp-radius-sm);
   background: transparent;
   color: var(--pp-text);
   text-align: left;
   cursor: pointer;
-  transition: background 0.12s ease, border-color 0.12s ease;
+  transition:
+    background-color var(--pp-dur-fast) var(--pp-ease-modern),
+    border-color var(--pp-dur-fast) var(--pp-ease-modern),
+    transform 120ms var(--pp-ease-modern);
 }
 
 .ms-item:hover:not(:disabled) {
-  background: var(--pp-surface-alt);
+  background: var(--pp-fill-subtle);
+}
+
+.ms-item:active:not(:disabled) {
+  transform: scale(0.985);
 }
 
 .ms-item.is-active {
-  background: var(--pp-accent-bg);
-  border-color: var(--pp-accent-border);
+  background: var(--pp-accent-soft);
+  border-color: color-mix(in srgb, var(--pp-accent) 26%, transparent);
 }
 
 .ms-item-check {
   width: 14px;
+  height: 17px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex-shrink: 0;
-  font-size: 12px;
-  font-weight: 700;
   color: var(--pp-accent-text);
-  line-height: 1.4;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ms-check-icon {
+    animation: pp-pop-in 220ms var(--pp-ease-modern);
+  }
 }
 
 .ms-item-info {
@@ -612,13 +788,17 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
 }
 
+.ms-item.is-active .ms-item-name {
+  font-weight: 600;
+  color: var(--pp-accent-text);
+}
+
 .ms-item-tag {
   padding: 0 5px;
-  border-radius: 999px;
+  border-radius: var(--pp-radius-pill);
   font-size: 10px;
-  font-weight: 500;
-  background: var(--pp-surface-alt);
-  border: 1px solid var(--pp-border);
+  font-weight: 600;
+  background: var(--pp-fill-hover);
   color: var(--pp-text-secondary);
 }
 
@@ -633,17 +813,21 @@ onBeforeUnmount(() => {
 
 .ms-empty,
 .ms-notice {
-  padding: 14px 12px;
+  padding: 16px 12px;
   text-align: center;
   font-size: 12px;
   color: var(--pp-text-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
 }
 
 .ms-error-box {
   margin: 8px 10px;
   padding: 9px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--pp-danger-border);
+  border-radius: var(--pp-radius-sm);
+  border: 1px solid color-mix(in srgb, var(--pp-danger-border) 70%, transparent);
   background: var(--pp-danger-bg);
   color: var(--pp-danger-text);
   display: flex;
@@ -652,6 +836,9 @@ onBeforeUnmount(() => {
 }
 
 .ms-error-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
   font-size: 12px;
   font-weight: 600;
 }
@@ -670,8 +857,17 @@ onBeforeUnmount(() => {
 }
 
 .ms-mode-summary {
-  padding: 10px 12px;
-  gap: 7px;
+  padding: 10px 11px;
+  gap: 8px;
+}
+
+.ms-summary-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--pp-radius-sm);
+  background: var(--pp-fill-subtle);
 }
 
 .ms-summary-row {
@@ -689,6 +885,7 @@ onBeforeUnmount(() => {
 
 .ms-summary-val {
   color: var(--pp-text);
+  font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -713,21 +910,27 @@ onBeforeUnmount(() => {
 }
 
 .ms-summary-desc code {
-  padding: 1px 4px;
+  padding: 1px 5px;
   border-radius: 4px;
-  background: var(--pp-surface-alt);
+  background: var(--pp-fill-hover);
   font-family: var(--pp-font-mono);
   font-size: 11px;
 }
 
 .ms-pop-foot {
   padding: 6px 8px;
-  border-top: 1px solid var(--pp-border-soft);
-  background: var(--pp-bg);
+  border-top: 1px solid var(--pp-hairline);
   flex-shrink: 0;
 }
 
 .ms-full-btn {
   width: 100%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ms-trigger:active,
+  .ms-item:active:not(:disabled) {
+    transform: none;
+  }
 }
 </style>

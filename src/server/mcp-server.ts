@@ -17,18 +17,24 @@ import {
 } from '../providers/agy-cli-provider.js';
 import { runBackgroundPrediction, testActiveProvider } from '../providers/index.js';
 import {
-  deriveSessionTitle,
+  deriveRecentContentPreview,
+  resolveConversationDisplayTitle
+} from '../shared/antigravity-meta.js';
+import {
   normalizeConversationKey,
   PluginStore,
   toPublicConfig
 } from '../shared/store.js';
 import { extractRecentMessages } from '../shared/transcript.js';
+import { listSlashItems, searchWorkspaceFiles } from '../shared/workspace-discovery.js';
 import type {
   AgyEnvironmentStatus,
   ConfigUpdatePatch,
   ConversationSessionSummary,
+  ListSlashItemsPayload,
   PanelStatePayload,
   PromptSuggestion,
+  SearchFilesPayload,
   TurnTriggerEvent
 } from '../shared/types.js';
 
@@ -169,22 +175,35 @@ export class PromptPredictorService {
     for (const session of Object.values(sessionStore.sessions)) {
       const trigger = triggersByConv.get(session.conversationId);
       const transcriptPath = trigger?.transcriptPath || session.transcriptPath;
+      const cwd = session.cwd || trigger?.cwd;
+      const recentContent = deriveRecentContentPreview(
+        trigger?.lastUserInput || session.lastUserInput || session.prediction.lastUserInput
+      );
       summaryMap.set(session.conversationId, {
         conversationId: session.conversationId,
-        title: session.title,
+        title: resolveConversationDisplayTitle({
+          conversationId: session.conversationId,
+          cwd
+        }),
+        ...(recentContent ? { recentContent } : {}),
         status: session.prediction.status,
         suggestionCount: session.prediction.suggestions.length,
         updatedAt: session.updatedAt || trigger?.timestamp || '',
-        cwd: session.cwd || trigger?.cwd,
+        cwd,
         hasTranscriptContext: Boolean(transcriptPath && existsSync(transcriptPath))
       });
     }
 
     for (const [convKey, trigger] of triggersByConv.entries()) {
       if (!summaryMap.has(convKey)) {
+        const recentContent = deriveRecentContentPreview(trigger.lastUserInput);
         summaryMap.set(convKey, {
           conversationId: convKey,
-          title: deriveSessionTitle(trigger.lastUserInput, trigger.cwd, convKey),
+          title: resolveConversationDisplayTitle({
+            conversationId: convKey,
+            cwd: trigger.cwd
+          }),
+          ...(recentContent ? { recentContent } : {}),
           status: 'idle',
           suggestionCount: 0,
           updatedAt: trigger.timestamp || '',
@@ -230,6 +249,46 @@ export class PromptPredictorService {
       activeConversationId,
       sessions
     };
+  }
+
+  resolveWorkspaceCwd(requestedConversationId?: string): string {
+    const requestedKey = requestedConversationId?.trim();
+    const sessionStore = this.store.readSessionStore();
+    if (requestedKey) {
+      const fromTrigger = this.store.readLatestTrigger(requestedKey)?.cwd?.trim();
+      if (fromTrigger) return fromTrigger;
+      const fromSession = sessionStore.sessions[requestedKey]?.cwd?.trim();
+      if (fromSession) return fromSession;
+    }
+    if (sessionStore.activeConversationId) {
+      const activeCwd =
+        this.store.readLatestTrigger(sessionStore.activeConversationId)?.cwd?.trim() ||
+        sessionStore.sessions[sessionStore.activeConversationId]?.cwd?.trim();
+      if (activeCwd) return activeCwd;
+    }
+    const latestCwd = this.store.readLatestTrigger()?.cwd?.trim();
+    if (latestCwd) return latestCwd;
+    for (const session of Object.values(sessionStore.sessions)) {
+      if (session.cwd?.trim()) return session.cwd.trim();
+    }
+    return process.cwd();
+  }
+
+  searchFilesForConversation(
+    query = '',
+    requestedConversationId?: string,
+    limit = 24
+  ): SearchFilesPayload {
+    const cwd = this.resolveWorkspaceCwd(requestedConversationId);
+    return searchWorkspaceFiles(cwd, query, limit);
+  }
+
+  listSlashItemsForConversation(
+    query = '',
+    requestedConversationId?: string
+  ): ListSlashItemsPayload {
+    const cwd = this.resolveWorkspaceCwd(requestedConversationId);
+    return listSlashItems(query, { cwd });
   }
 
   publishBuiltinSuggestions(
@@ -716,6 +775,43 @@ export function createMcpServer(service: PromptPredictorService): Server {
             visibility: ['app']
           }
         }
+      },
+      {
+        name: 'search_workspace_files',
+        title: 'Search Workspace Files',
+        description:
+          'Searches files and directories in the active conversation workspace for @ file mention autocomplete.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            query: { type: 'string' },
+            conversationId: { type: 'string' },
+            limit: { type: 'number' }
+          }
+        },
+        _meta: {
+          ui: {
+            visibility: ['app']
+          }
+        }
+      },
+      {
+        name: 'list_slash_items',
+        title: 'List Slash Commands & Skills',
+        description:
+          'Lists installed Antigravity skills (workspace, global, plugin, built-in) and slash commands for / autocomplete.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            query: { type: 'string' },
+            conversationId: { type: 'string' }
+          }
+        },
+        _meta: {
+          ui: {
+            visibility: ['app']
+          }
+        }
       }
     ]
   }));
@@ -817,6 +913,29 @@ export function createMcpServer(service: PromptPredictorService): Server {
         return {
           content: [{ type: 'text', text: result.message }],
           structuredContent: result as unknown as Record<string, unknown>
+        };
+      }
+
+      case 'search_workspace_files': {
+        const query = typeof args.query === 'string' ? args.query : '';
+        const conversationId =
+          typeof args.conversationId === 'string' ? args.conversationId : undefined;
+        const limit = typeof args.limit === 'number' ? args.limit : 24;
+        const payload = service.searchFilesForConversation(query, conversationId, limit);
+        return {
+          content: [{ type: 'text', text: JSON.stringify(payload) }],
+          structuredContent: payload as unknown as Record<string, unknown>
+        };
+      }
+
+      case 'list_slash_items': {
+        const query = typeof args.query === 'string' ? args.query : '';
+        const conversationId =
+          typeof args.conversationId === 'string' ? args.conversationId : undefined;
+        const payload = service.listSlashItemsForConversation(query, conversationId);
+        return {
+          content: [{ type: 'text', text: JSON.stringify(payload) }],
+          structuredContent: payload as unknown as Record<string, unknown>
         };
       }
 

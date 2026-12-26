@@ -7,8 +7,10 @@ import {
 } from '@modelcontextprotocol/ext-apps';
 import type {
   ConfigUpdatePatch,
+  ListSlashItemsPayload,
   PanelStatePayload,
   PublicPluginConfig,
+  SearchFilesPayload,
   SendShortcut
 } from '../../../src/shared/types.js';
 
@@ -356,6 +358,33 @@ export function useMcpApp() {
     }
   }
 
+  async function searchWorkspaceFiles(query: string, limit = 24): Promise<SearchFilesPayload> {
+    try {
+      const conversationId = pinnedConversationId.value || state.activeConversationId;
+      const result = await callTool<SearchFilesPayload>('search_workspace_files', {
+        query,
+        limit,
+        ...(conversationId ? { conversationId } : {})
+      });
+      return result ?? { cwd: '', items: [] };
+    } catch {
+      return { cwd: '', items: [] };
+    }
+  }
+
+  async function listSlashItems(query = ''): Promise<ListSlashItemsPayload> {
+    try {
+      const conversationId = pinnedConversationId.value || state.activeConversationId;
+      const result = await callTool<ListSlashItemsPayload>('list_slash_items', {
+        query,
+        ...(conversationId ? { conversationId } : {})
+      });
+      return result ?? { items: [] };
+    } catch {
+      return { items: [] };
+    }
+  }
+
   async function sendMessage(text: string): Promise<boolean> {
     const trimmed = text.trim();
     if (!trimmed || !app || !connected.value) return false;
@@ -462,6 +491,8 @@ export function useMcpApp() {
     checkAgyStatus,
     triggerPrediction,
     testConnection,
+    searchWorkspaceFiles,
+    listSlashItems,
     sendMessage,
     attachAsContext
   };
