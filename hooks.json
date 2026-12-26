@@ -1,0 +1,12 @@
+{
+  "prompt-predictor-stop": {
+    "enabled": true,
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./dist/hook/on-stop.mjs",
+        "timeout": 10
+      }
+    ]
+  }
+}

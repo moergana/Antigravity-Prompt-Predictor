@@ -1,0 +1,341 @@
+:root {
+  color-scheme: light dark;
+
+  /* Light/dark fallback palette pairs used only when a host CSS token is omitted */
+  --pp-light-bg: #ffffff;
+  --pp-dark-bg: #13151a;
+  --pp-light-surface: #f6f7f9;
+  --pp-dark-surface: #1b1f27;
+  --pp-light-surface-alt: #eef0f4;
+  --pp-dark-surface-alt: #242935;
+  --pp-light-inverse-bg: #17191c;
+  --pp-dark-inverse-bg: #edf0f5;
+  --pp-light-inverse-text: #ffffff;
+  --pp-dark-inverse-text: #13151a;
+  --pp-light-text: #17191c;
+  --pp-dark-text: #edf0f5;
+  --pp-light-text-secondary: #5a6270;
+  --pp-dark-text-secondary: #a6b0c0;
+  --pp-light-text-tertiary: #848d9c;
+  --pp-dark-text-tertiary: #747f92;
+  --pp-light-border: #dde1e8;
+  --pp-dark-border: #2c3340;
+  --pp-light-border-soft: #e8ebf0;
+  --pp-dark-border-soft: #232934;
+  --pp-light-accent: #4f46e5;
+  --pp-dark-accent: #818cf8;
+  --pp-light-accent-bg: rgba(79, 70, 229, 0.1);
+  --pp-dark-accent-bg: rgba(129, 140, 248, 0.16);
+  --pp-light-accent-text: #3730a3;
+  --pp-dark-accent-text: #c7d2fe;
+  --pp-light-danger-bg: rgba(220, 38, 38, 0.1);
+  --pp-dark-danger-bg: rgba(239, 68, 68, 0.14);
+  --pp-light-danger-text: #b91c1c;
+  --pp-dark-danger-text: #fca5a5;
+  --pp-light-danger-border: rgba(220, 38, 38, 0.35);
+  --pp-dark-danger-border: rgba(239, 68, 68, 0.38);
+  --pp-light-warn-bg: rgba(217, 119, 6, 0.12);
+  --pp-dark-warn-bg: rgba(245, 158, 11, 0.14);
+  --pp-light-warn-text: #92400e;
+  --pp-dark-warn-text: #fcd34d;
+  --pp-light-warn-border: rgba(217, 119, 6, 0.35);
+  --pp-dark-warn-border: rgba(245, 158, 11, 0.36);
+  --pp-light-success-bg: rgba(22, 163, 74, 0.12);
+  --pp-dark-success-bg: rgba(34, 197, 94, 0.14);
+  --pp-light-success-text: #166534;
+  --pp-dark-success-text: #86efac;
+  --pp-light-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+  --pp-dark-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+
+  /* Active fallback values (light default; overridden by dark rules or light-dark()) */
+  --pp-fb-bg: var(--pp-light-bg);
+  --pp-fb-surface: var(--pp-light-surface);
+  --pp-fb-surface-alt: var(--pp-light-surface-alt);
+  --pp-fb-inverse-bg: var(--pp-light-inverse-bg);
+  --pp-fb-inverse-text: var(--pp-light-inverse-text);
+  --pp-fb-text: var(--pp-light-text);
+  --pp-fb-text-secondary: var(--pp-light-text-secondary);
+  --pp-fb-text-tertiary: var(--pp-light-text-tertiary);
+  --pp-fb-border: var(--pp-light-border);
+  --pp-fb-border-soft: var(--pp-light-border-soft);
+  --pp-fb-accent: var(--pp-light-accent);
+  --pp-fb-accent-bg: var(--pp-light-accent-bg);
+  --pp-fb-accent-text: var(--pp-light-accent-text);
+  --pp-fb-danger-bg: var(--pp-light-danger-bg);
+  --pp-fb-danger-text: var(--pp-light-danger-text);
+  --pp-fb-danger-border: var(--pp-light-danger-border);
+  --pp-fb-warn-bg: var(--pp-light-warn-bg);
+  --pp-fb-warn-text: var(--pp-light-warn-text);
+  --pp-fb-warn-border: var(--pp-light-warn-border);
+  --pp-fb-success-bg: var(--pp-light-success-bg);
+  --pp-fb-success-text: var(--pp-light-success-text);
+  --pp-shadow-popover: var(--pp-light-shadow);
+
+  /* Semantic tokens always prioritize Antigravity host CSS variables first */
+  --pp-bg: var(--color-background-primary, var(--pp-fb-bg));
+  --pp-surface: var(--color-background-secondary, var(--pp-fb-surface));
+  --pp-surface-alt: var(--color-background-tertiary, var(--pp-fb-surface-alt));
+  --pp-inverse-bg: var(--color-background-inverse, var(--pp-fb-inverse-bg));
+  --pp-inverse-text: var(--color-text-inverse, var(--pp-fb-inverse-text));
+  --pp-text: var(--color-text-primary, var(--pp-fb-text));
+  --pp-text-secondary: var(--color-text-secondary, var(--pp-fb-text-secondary));
+  --pp-text-tertiary: var(--color-text-tertiary, var(--pp-fb-text-tertiary));
+  --pp-border: var(--color-border-primary, var(--pp-fb-border));
+  --pp-border-soft: var(--color-border-secondary, var(--pp-fb-border-soft));
+  --pp-accent: var(--color-ring-primary, var(--pp-fb-accent));
+  --pp-accent-bg: var(--color-background-info, var(--pp-fb-accent-bg));
+  --pp-accent-text: var(--color-text-info, var(--pp-fb-accent-text));
+  --pp-accent-border: var(--color-border-info, var(--pp-accent));
+  --pp-danger-bg: var(--color-background-danger, var(--pp-fb-danger-bg));
+  --pp-danger-text: var(--color-text-danger, var(--pp-fb-danger-text));
+  --pp-danger-border: var(--color-border-danger, var(--pp-fb-danger-border));
+  --pp-warn-bg: var(--color-background-warning, var(--pp-fb-warn-bg));
+  --pp-warn-text: var(--color-text-warning, var(--pp-fb-warn-text));
+  --pp-warn-border: var(--color-border-warning, var(--pp-fb-warn-border));
+  --pp-success-bg: var(--color-background-success, var(--pp-fb-success-bg));
+  --pp-success-text: var(--color-text-success, var(--pp-fb-success-text));
+  --pp-font: var(--font-sans, -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif);
+  --pp-font-mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+
+  accent-color: var(--pp-accent);
+  scrollbar-color: var(--pp-border) transparent;
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --pp-fb-bg: var(--pp-dark-bg);
+  --pp-fb-surface: var(--pp-dark-surface);
+  --pp-fb-surface-alt: var(--pp-dark-surface-alt);
+  --pp-fb-inverse-bg: var(--pp-dark-inverse-bg);
+  --pp-fb-inverse-text: var(--pp-dark-inverse-text);
+  --pp-fb-text: var(--pp-dark-text);
+  --pp-fb-text-secondary: var(--pp-dark-text-secondary);
+  --pp-fb-text-tertiary: var(--pp-dark-text-tertiary);
+  --pp-fb-border: var(--pp-dark-border);
+  --pp-fb-border-soft: var(--pp-dark-border-soft);
+  --pp-fb-accent: var(--pp-dark-accent);
+  --pp-fb-accent-bg: var(--pp-dark-accent-bg);
+  --pp-fb-accent-text: var(--pp-dark-accent-text);
+  --pp-fb-danger-bg: var(--pp-dark-danger-bg);
+  --pp-fb-danger-text: var(--pp-dark-danger-text);
+  --pp-fb-danger-border: var(--pp-dark-danger-border);
+  --pp-fb-warn-bg: var(--pp-dark-warn-bg);
+  --pp-fb-warn-text: var(--pp-dark-warn-text);
+  --pp-fb-warn-border: var(--pp-dark-warn-border);
+  --pp-fb-success-bg: var(--pp-dark-success-bg);
+  --pp-fb-success-text: var(--pp-dark-success-text);
+  --pp-shadow-popover: var(--pp-dark-shadow);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --pp-fb-bg: var(--pp-dark-bg);
+    --pp-fb-surface: var(--pp-dark-surface);
+    --pp-fb-surface-alt: var(--pp-dark-surface-alt);
+    --pp-fb-inverse-bg: var(--pp-dark-inverse-bg);
+    --pp-fb-inverse-text: var(--pp-dark-inverse-text);
+    --pp-fb-text: var(--pp-dark-text);
+    --pp-fb-text-secondary: var(--pp-dark-text-secondary);
+    --pp-fb-text-tertiary: var(--pp-dark-text-tertiary);
+    --pp-fb-border: var(--pp-dark-border);
+    --pp-fb-border-soft: var(--pp-dark-border-soft);
+    --pp-fb-accent: var(--pp-dark-accent);
+    --pp-fb-accent-bg: var(--pp-dark-accent-bg);
+    --pp-fb-accent-text: var(--pp-dark-accent-text);
+    --pp-fb-danger-bg: var(--pp-dark-danger-bg);
+    --pp-fb-danger-text: var(--pp-dark-danger-text);
+    --pp-fb-danger-border: var(--pp-dark-danger-border);
+    --pp-fb-warn-bg: var(--pp-dark-warn-bg);
+    --pp-fb-warn-text: var(--pp-dark-warn-text);
+    --pp-fb-warn-border: var(--pp-dark-warn-border);
+    --pp-fb-success-bg: var(--pp-dark-success-bg);
+    --pp-fb-success-text: var(--pp-dark-success-text);
+    --pp-shadow-popover: var(--pp-dark-shadow);
+  }
+}
+
+@supports (color: light-dark(white, black)) {
+  :root {
+    --pp-fb-bg: light-dark(var(--pp-light-bg), var(--pp-dark-bg));
+    --pp-fb-surface: light-dark(var(--pp-light-surface), var(--pp-dark-surface));
+    --pp-fb-surface-alt: light-dark(var(--pp-light-surface-alt), var(--pp-dark-surface-alt));
+    --pp-fb-inverse-bg: light-dark(var(--pp-light-inverse-bg), var(--pp-dark-inverse-bg));
+    --pp-fb-inverse-text: light-dark(var(--pp-light-inverse-text), var(--pp-dark-inverse-text));
+    --pp-fb-text: light-dark(var(--pp-light-text), var(--pp-dark-text));
+    --pp-fb-text-secondary: light-dark(var(--pp-light-text-secondary), var(--pp-dark-text-secondary));
+    --pp-fb-text-tertiary: light-dark(var(--pp-light-text-tertiary), var(--pp-dark-text-tertiary));
+    --pp-fb-border: light-dark(var(--pp-light-border), var(--pp-dark-border));
+    --pp-fb-border-soft: light-dark(var(--pp-light-border-soft), var(--pp-dark-border-soft));
+    --pp-fb-accent: light-dark(var(--pp-light-accent), var(--pp-dark-accent));
+    --pp-fb-accent-bg: light-dark(var(--pp-light-accent-bg), var(--pp-dark-accent-bg));
+    --pp-fb-accent-text: light-dark(var(--pp-light-accent-text), var(--pp-dark-accent-text));
+    --pp-fb-danger-bg: light-dark(var(--pp-light-danger-bg), var(--pp-dark-danger-bg));
+    --pp-fb-danger-text: light-dark(var(--pp-light-danger-text), var(--pp-dark-danger-text));
+    --pp-fb-danger-border: light-dark(var(--pp-light-danger-border), var(--pp-dark-danger-border));
+    --pp-fb-warn-bg: light-dark(var(--pp-light-warn-bg), var(--pp-dark-warn-bg));
+    --pp-fb-warn-text: light-dark(var(--pp-light-warn-text), var(--pp-dark-warn-text));
+    --pp-fb-warn-border: light-dark(var(--pp-light-warn-border), var(--pp-dark-warn-border));
+    --pp-fb-success-bg: light-dark(var(--pp-light-success-bg), var(--pp-dark-success-bg));
+    --pp-fb-success-text: light-dark(var(--pp-light-success-text), var(--pp-dark-success-text));
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  width: 100%;
+  background: var(--pp-bg);
+  color: var(--pp-text);
+  font-family: var(--pp-font);
+  font-size: 13px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+}
+
+select option {
+  background-color: var(--pp-bg);
+  color: var(--pp-text);
+}
+
+::placeholder {
+  color: var(--pp-text-tertiary);
+}
+
+@supports not (scrollbar-color: auto) {
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: var(--pp-border);
+    border-radius: 999px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+}
+
+.pp-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 6px 11px;
+  border-radius: 7px;
+  border: 1px solid var(--pp-border);
+  background: var(--pp-surface);
+  color: var(--pp-text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+  white-space: nowrap;
+}
+
+.pp-btn:hover:not(:disabled) {
+  background: var(--pp-surface-alt);
+  border-color: var(--pp-accent);
+}
+
+.pp-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.pp-btn-primary {
+  background: var(--pp-inverse-bg);
+  border-color: var(--pp-inverse-bg);
+  color: var(--pp-inverse-text);
+}
+
+.pp-btn-primary:hover:not(:disabled) {
+  background: var(--pp-inverse-bg);
+  border-color: var(--pp-inverse-bg);
+  opacity: 0.88;
+}
+
+.pp-btn-ghost {
+  background: transparent;
+  border-color: transparent;
+}
+
+.pp-btn-ghost:hover:not(:disabled) {
+  background: var(--pp-surface-alt);
+  border-color: var(--pp-border-soft);
+}
+
+.pp-btn-sm {
+  padding: 4px 8px;
+  font-size: 11.5px;
+  border-radius: 6px;
+}
+
+.pp-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  background: var(--pp-accent-bg);
+  color: var(--pp-accent-text);
+}
+
+.pp-input,
+.pp-select,
+.pp-textarea {
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--pp-border);
+  background: var(--pp-bg);
+  color: var(--pp-text);
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.pp-input:focus,
+.pp-select:focus,
+.pp-textarea:focus {
+  border-color: var(--pp-accent);
+  box-shadow: 0 0 0 2px var(--pp-accent-bg);
+}
+
+@keyframes pp-pulse {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
+
+.pp-skeleton {
+  background: var(--pp-surface-alt);
+  border-radius: 6px;
+  animation: pp-pulse 1.35s ease-in-out infinite;
+}

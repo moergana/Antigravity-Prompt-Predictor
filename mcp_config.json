@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "predictor": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/dist/server/mcp-server.mjs",
+        "--data-dir",
+        "${PLUGIN_DATA}"
+      ]
+    }
+  }
+}
