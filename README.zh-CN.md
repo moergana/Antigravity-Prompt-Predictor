@@ -1,0 +1,81 @@
+# Prompt Predictor for Google Antigravity
+
+[English](./README.md) | 简体中文
+
+为 **Google Antigravity** 打造的上下文感知**下一句提示词预测**插件——参考 ChatGPT 与 Codex 的 Composer Predictions 体验，坚持**先审查编辑、后手动发送**的安全草稿交互，并支持多模型后端免重启热切换。
+
+---
+
+## 核心特性
+
+1. **审查优先的可编辑草稿箱（绝不自动误发）**
+   - 点击任意预测候选卡片（或按数字键 `1`–`4`）仅将文本填入右侧边栏内置的可编辑草稿框，**不会直接发出**（支持顶栏一键切换「精简 / 标准」侧边栏布局并启用 `hideFloatingComposer: true`）。
+   - 支持自由修改、多条拼接（`+`），确认后可按自定义快捷键（**`Ctrl+Enter`** 或 **`Enter`**，可在设置页或发送按钮旁一键切换，内置中文输入法选词防误发保护）发送，或点击 **复制** 粘贴至原生底部输入框，亦可点击 **附为上下文**（`updateModelContext`）挂载为上下文胶囊。
+2. **类原生输入框的快捷模型/模式切换器**
+   - 草稿框底部内置紧凑的快捷模型切换按钮，实时显示当前生效模型与状态，点击即可弹出带搜索筛选的浮层一键切换模型或模式。
+   - 模式 2（订阅模型）**不写死任何具体模型名称**：自动选用 `agy models` 返回列表的第一位作为默认模型（未来若历史已选模型下线也会自动回退至首位）；若模型列表获取失败，会在快捷按钮、顶部横幅、设置页和错误态中给出明确提示与重试入口。
+3. **4 种模型调用方式热切换（无需重启）**
+   - **订阅账号模型（`agy` CLI 常驻流式工作进程，默认）**：在独立临时工作目录内维护预热的 `agy --input-format stream-json --output-format stream-json --disable-slash-commands` 常驻子进程（含 12 轮/空闲 15 分钟自动回收、优雅 EOF 与进程树清理、以及单次调用兜底），将预测耗时从冷启动 ~20s 降至热调用 ~4s，且不污染主对话上下文；内置防递归保护（`AGY_PROMPT_PREDICTOR_INTERNAL=1`）与 `agy` 安装/登录两级预检。
+   - **主对话生成 → 侧边栏草稿箱**：零外部依赖（免装 CLI、免配 API Key），由当前主 Agent 通过 `publish_suggestions` 将候选建议推送到右侧边栏草稿面板。
+   - **主对话生成 → 原生选择卡片**：零外部依赖，直接在主对话弹出 Antigravity 原生 `ask_question` 交互选择卡片（App / CLI / IDE 全端通用，点选即提交）。
+   - **自定义外部 API**：支持 Google Gemini 原生 REST API、OpenAI 兼容接口（OpenAI / DeepSeek / OpenRouter / 本地 Ollama & LM Studio 等）及 Anthropic Messages API；内置常用厂商预设、API Key 脱敏展示与 `0600` 本地权限保存，并支持连通性测试。
+4. **多会话并发隔离与 Antigravity 宿主主题原生一致**
+   - 按 `conversationId` 独立维护最近 12 个并发会话的触发队列、在途取消控制、预测状态与未发送草稿；当存在多个会话时侧边栏自动出现紧凑会话切换条（支持切回“自动跟随最新”）。
+   - 基于 MCP Apps 宿主 CSS 变量（`--color-*`）、`data-theme`、`color-scheme` 与 `light-dark()` 回退策略，无缝跟随宿主的浅色、深色及自定义主题。
+
+---
+
+## 安装与使用
+
+### 环境要求
+- **Node.js** `>= 20` 与 **pnpm**
+- **Google Antigravity**（App / CLI / IDE）
+- *（可选，默认模式 2 所需）* 本机已安装并登录 `agy` CLI
+
+### 本地构建与安装
+
+```bash
+pnpm install
+pnpm deploy:local
+```
+
+`pnpm deploy:local` 会依次完成：
+1. 打包后端 MCP Server（`dist/server/mcp-server.mjs`）、`Stop` Hook（`dist/hook/on-stop.mjs`）及单文件 Vue 3 MCP App 前端（`dist/ui/panel.html`）；
+2. 将零运行依赖产物聚合至 `dist/plugin/`；
+3. 原地同步安装至 `~/.gemini/config/plugins/prompt-predictor`；
+4. 执行 `agy plugin validate dist/plugin --strict` 官方严格校验。
+
+### 在 Antigravity 中使用
+1. 在 Antigravity 右侧边栏点击 **`+`** → 选择 **Prompt Predictor** 打开面板（或直接在对话中让 Agent 打开 Prompt Predictor 面板）。
+2. 每轮对话结束后，候选提示词会自动刷新；点击卡片（或按 `1`–`4`）将内容填入下方草稿框。
+3. 审查修改后按 `Ctrl+Enter` 或点击 **确认发送** 发出，或点击 **复制** 粘贴至原生底部输入框。
+4. 点击草稿框左下角的**快捷模型按钮**可随时查看并切换模型或模式；点击右上角 **设置** 可调整候选条数、上下文轮数、输出语言、自定义预测提示词及外部 API 参数。
+
+---
+
+## 本地开发命令
+
+```bash
+# TypeScript 类型检查
+pnpm typecheck
+
+# 运行 Vitest 单元测试
+pnpm test
+
+# 构建并生成纯净插件包至 dist/plugin/
+pnpm build
+
+# 执行官方严格插件校验
+pnpm validate
+```
+
+### 架构简述
+- **非阻塞 `Stop` Hook（`src/hook/on-stop.ts`）**：模式 2/3 下仅将本轮元信息写入 `${PLUGIN_DATA}/latest-turn.json` 后毫秒级退出（含防递归、跳过子代理与异常结束保护）；模式 1A/1B 下单轮最多引导主 Agent 补充生成一次。
+- **本地 Stdio MCP Server（`src/server/mcp-server.ts`）**：监听最新轮次事件、通过 `AbortController` 自动取消过期在途请求、调度后台预测 Provider（`src/providers/`）、提供 `ui://prompt-predictor/panel.html` 资源及 7 个 MCP 工具。
+- **单文件 MCP App 前端（`ui/`）**：基于 Vue 3 + Vite + `vite-plugin-singlefile` + `@modelcontextprotocol/ext-apps` 构建，无外部资源请求，完全符合 Antigravity 隔离 iframe 的严格 CSP 约束。
+
+---
+
+## 许可证
+
+详见 [LICENSE](./LICENSE)。

@@ -59,6 +59,12 @@ export function handleStopHookEvent(
     return {};
   }
 
+  // Never re-trigger or overwrite latest-turn.json on a Stop-hook continuation turn,
+  // so in-flight background predictions and turn metadata stay intact.
+  if (input.continuationActive) {
+    return {};
+  }
+
   const config: PluginConfig = store.readConfig();
 
   // Always record the latest turn metadata so manual "Re-predict" works even if autoTrigger is off
@@ -80,9 +86,6 @@ export function handleStopHookEvent(
 
   // Mode 1A: Built-in main agent publishes suggestions to the side panel draft box
   if (config.mode === 'builtin_panel') {
-    if (input.continuationActive) {
-      return {};
-    }
     if (
       input.transcriptPath &&
       hasLatestTurnCalledTool(input.transcriptPath, ['publish_suggestions'])
@@ -92,7 +95,7 @@ export function handleStopHookEvent(
     return {
       decision: 'continue',
       reason: [
-        `[Prompt Predictor · 模式 1A] 请基于刚刚结束的对话，立即调用一次插件工具 \`publish_suggestions\`，提供 ${config.suggestionCount} 条具体、可执行的下一句候选提示词（每条包含简短 label、完整的 prompt 正文与简短 rationale）。`,
+        `[Prompt Predictor · 侧边栏推送] 请基于刚刚结束的对话，立即调用一次插件工具 \`publish_suggestions\`（MCP 服务器 \`prompt-predictor_predictor\`），提供 ${config.suggestionCount} 条具体、可执行的下一句候选提示词（每条包含简短 label、完整的 prompt 正文与简短 rationale）。`,
         languageHint(config.language),
         '调用完成后直接结束本轮，不要重复输出额外解释文字。'
       ].join(' ')
@@ -101,23 +104,20 @@ export function handleStopHookEvent(
 
   // Mode 1B: Built-in main agent presents native ask_question choice card
   if (config.mode === 'builtin_ask_question') {
-    if (input.continuationActive) {
-      return {};
-    }
     if (input.transcriptPath && hasLatestTurnCalledTool(input.transcriptPath, ['ask_question'])) {
       return {};
     }
     return {
       decision: 'continue',
       reason: [
-        `[Prompt Predictor · 模式 1B] 请基于刚刚结束的对话，立即调用一次内置工具 \`ask_question\`，给用户提供 ${config.suggestionCount} 个具体、可直接执行的下一步提示词选项（推荐项放第一位）。`,
+        `[Prompt Predictor · 原生选择卡片] 请基于刚刚结束的对话，立即调用一次内置工具 \`ask_question\`，给用户提供 ${config.suggestionCount} 个具体、可直接执行的下一步提示词选项（推荐项放第一位）。`,
         languageHint(config.language),
         '不要在调用前输出多余废话。'
       ].join(' ')
     };
   }
 
-  // Mode 2 (subscription) & Mode 3 (custom_api): non-blocking — MCP server watches triggerPath
+  // Mode 2 (subscription) & Mode 3 (custom_api): always non-blocking with zero chat intrusion
   return {};
 }
 

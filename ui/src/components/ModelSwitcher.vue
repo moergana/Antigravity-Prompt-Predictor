@@ -121,7 +121,7 @@
               :disabled="busy"
               @click="handleModeSwitch('builtin_panel')"
             >
-              切至模式 1A
+              切至主对话生成
             </button>
           </div>
         </div>
@@ -148,18 +148,18 @@
         </button>
       </div>
 
-      <!-- Mode 1A / 1B: Built-in main agent -->
+      <!-- Built-in main agent modes -->
       <div v-else class="ms-body ms-mode-summary">
         <p class="ms-summary-desc">
           <template v-if="config.mode === 'builtin_panel'">
-            当前为 <strong>模式 1A（内置侧边栏）</strong>：由当前主对话 Agent 直接生成候选提示词并推送到本面板。
+            当前为 <strong>主对话生成 → 侧边栏草稿箱</strong>：由当前主对话 Agent 直接生成候选提示词并推送到本面板。
           </template>
           <template v-else>
-            当前为 <strong>模式 1B（原生卡片）</strong>：由当前主对话 Agent 调用 <code>ask_question</code> 弹出原生选项卡片。
+            当前为 <strong>主对话生成 → 原生选择卡片</strong>：由当前主对话 Agent 调用 <code>ask_question</code> 弹出原生选项卡片。
           </template>
         </p>
         <p class="ms-summary-hint">
-          如需指定独立后台轻量模型，可点击上方「订阅(2)」或「自定义(3)」即时切换。
+          如需指定独立后台轻量模型，可点击上方「订阅模型」或「自定义 API」即时切换。
         </p>
       </div>
 
@@ -181,10 +181,10 @@ import type {
 } from '../../../src/shared/types.js';
 
 const MODE_TABS: Array<{ value: PredictorMode; shortLabel: string }> = [
-  { value: 'subscription', shortLabel: '订阅(2)' },
-  { value: 'builtin_panel', shortLabel: '内置(1A)' },
-  { value: 'builtin_ask_question', shortLabel: '卡片(1B)' },
-  { value: 'custom_api', shortLabel: 'API(3)' }
+  { value: 'subscription', shortLabel: '订阅模型' },
+  { value: 'builtin_panel', shortLabel: '侧边栏推送' },
+  { value: 'builtin_ask_question', shortLabel: '原生卡片' },
+  { value: 'custom_api', shortLabel: '自定义 API' }
 ];
 
 const props = defineProps<{
@@ -266,9 +266,9 @@ const triggerLabel = computed(() => {
     case 'custom_api':
       return props.config.customApi.model.trim() || '未配置 API 模型';
     case 'builtin_panel':
-      return '主对话模型 · 1A';
+      return '主对话 → 侧边栏';
     case 'builtin_ask_question':
-      return '主对话卡片 · 1B';
+      return '原生选择卡片';
   }
 });
 
@@ -283,7 +283,7 @@ const triggerTooltip = computed(() => {
     return '正在获取订阅可用模型列表…';
   }
   if (props.config.mode === 'custom_api') {
-    return `模式 3 (${customProtocolLabel.value})：${props.config.customApi.model} — 点击查看或切换`;
+    return `自定义 API (${customProtocolLabel.value})：${props.config.customApi.model} — 点击查看或切换`;
   }
   return `点击切换预测模式或模型`;
 });

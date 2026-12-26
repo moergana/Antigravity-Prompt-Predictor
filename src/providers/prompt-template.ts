@@ -25,7 +25,7 @@ Rules:
 2. Each "prompt" must be written from the user's perspective, concrete, actionable, and ready to send as-is.
 3. Make suggestions distinct: cover logical next steps (e.g., verify/test, refine/fix, explore alternative, or move to the next task).
 4. Keep "label" short (2-6 words) and "rationale" concise (1 short sentence).
-5. Do not wrap the response in markdown prose; output JSON only.`;
+5. Do NOT call any tools, read files, or run commands. Do not wrap the response in markdown prose; output JSON only.`;
 
 function languageInstruction(language: OutputLanguage): string {
   if (language === 'zh') {

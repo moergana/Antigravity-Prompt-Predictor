@@ -8,6 +8,8 @@ export type CustomApiProtocol = 'gemini' | 'openai_compatible' | 'anthropic';
 
 export type OutputLanguage = 'auto' | 'zh' | 'en';
 
+export type SendShortcut = 'ctrl_enter' | 'enter';
+
 export interface PromptSuggestion {
   id: string;
   label: string;
@@ -31,6 +33,8 @@ export interface SubscriptionConfig {
 export interface PluginConfig {
   mode: PredictorMode;
   autoTrigger: boolean;
+  panelCompact: boolean;
+  sendShortcut: SendShortcut;
   suggestionCount: number;
   contextTurns: number;
   maxCharsPerMessage: number;
@@ -59,6 +63,8 @@ export interface PublicPluginConfig extends Omit<PluginConfig, 'customApi'> {
 export interface ConfigUpdatePatch {
   mode?: PredictorMode;
   autoTrigger?: boolean;
+  panelCompact?: boolean;
+  sendShortcut?: SendShortcut;
   suggestionCount?: number;
   contextTurns?: number;
   maxCharsPerMessage?: number;
@@ -107,6 +113,32 @@ export interface PredictionState {
   latencyMs?: number;
 }
 
+export interface ConversationSessionState {
+  conversationId: string;
+  title: string;
+  transcriptPath?: string;
+  lastUserInput?: string;
+  cwd?: string;
+  prediction: PredictionState;
+  updatedAt: string;
+}
+
+export interface ConversationSessionSummary {
+  conversationId: string;
+  title: string;
+  status: PredictionStatus;
+  suggestionCount: number;
+  updatedAt: string;
+  cwd?: string;
+  hasTranscriptContext: boolean;
+}
+
+export interface SessionStoreState {
+  version: 2;
+  activeConversationId?: string;
+  sessions: Record<string, ConversationSessionState>;
+}
+
 export interface ConversationMessage {
   role: 'user' | 'assistant';
   content: string;
@@ -117,6 +149,8 @@ export interface PanelStatePayload {
   prediction: PredictionState;
   agyStatus: AgyEnvironmentStatus;
   hasTranscriptContext: boolean;
+  activeConversationId?: string;
+  sessions: ConversationSessionSummary[];
 }
 
 export interface ProviderResult {

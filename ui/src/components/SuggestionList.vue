@@ -1,5 +1,5 @@
 <template>
-  <section class="sugg-section">
+  <section class="sugg-section" :class="{ 'is-compact': compact }">
     <div class="sugg-section-head">
       <span class="sugg-title">预测候选提示词</span>
       <span v-if="metaText" class="sugg-meta">{{ metaText }}</span>
@@ -35,6 +35,7 @@
         :key="item.id"
         class="sugg-card"
         :class="{ 'is-selected': selectedId === item.id }"
+        :title="compact ? item.prompt : undefined"
         tabindex="0"
         role="button"
         @click="$emit('select', item)"
@@ -52,14 +53,14 @@
               title="追加到当前草稿框末尾"
               @click="$emit('append', item)"
             >
-              + 追加
+              {{ compact ? '+' : '+ 追加' }}
             </button>
           </div>
         </div>
         <p class="sugg-prompt">{{ item.prompt }}</p>
-        <p v-if="item.rationale" class="sugg-rationale">{{ item.rationale }}</p>
+        <p v-if="item.rationale && !compact" class="sugg-rationale">{{ item.rationale }}</p>
       </article>
-      <div class="sugg-tip">
+      <div v-if="!compact" class="sugg-tip">
         点击任意卡片（或按数字键 <kbd>1</kbd>-<kbd>{{ prediction.suggestions.length }}</kbd>）将内容<strong>填入下方草稿框</strong>，不会直接发送。
       </div>
     </div>
@@ -68,10 +69,10 @@
       <p class="sugg-empty-title">等待对话上下文</p>
       <p class="sugg-empty-desc">
         <template v-if="mode === 'builtin_ask_question'">
-          当前为 <strong>模式 1B（原生 ask_question）</strong>：每轮回复结束时会在主对话弹出原生交互选择卡片。如需在侧边栏编辑草稿后再发送，可切换至模式 1A、模式 2 或模式 3。
+          当前为 <strong>主对话生成 → 原生选择卡片</strong>：每轮回复结束时会在主对话弹出原生交互选择卡片。如需在侧边栏编辑草稿后再发送，可切换至「订阅账号模型」「侧边栏草稿推送」或「自定义外部 API」。
         </template>
         <template v-else-if="mode === 'builtin_panel'">
-          当前为 <strong>模式 1A（内置主 Agent 推送）</strong>：主对话完成一轮回复后，候选建议会自动推送到这里供你审查修改。
+          当前为 <strong>主对话生成 → 侧边栏草稿箱</strong>：主对话完成一轮回复后，候选建议会自动推送到这里供你审查修改。
         </template>
         <template v-else>
           在主对话完成一轮问答后，这里会自动预测下一句提示词。
@@ -96,6 +97,7 @@ const props = defineProps<{
   mode: PredictorMode;
   hasTranscriptContext: boolean;
   busy: boolean;
+  compact?: boolean;
 }>();
 
 defineEmits<{
@@ -305,5 +307,22 @@ const metaText = computed(() => {
   margin: 0;
   font-size: 12px;
   color: var(--pp-text-secondary);
+}
+
+.sugg-section.is-compact .sugg-list {
+  gap: 5px;
+}
+
+.sugg-section.is-compact .sugg-card {
+  padding: 6px 9px;
+  gap: 3px;
+}
+
+.sugg-section.is-compact .sugg-prompt {
+  font-size: 12px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 </style>

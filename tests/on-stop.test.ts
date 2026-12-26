@@ -96,6 +96,7 @@ describe('Stop hook handler', () => {
     );
     expect(first.decision).toBe('continue');
     expect(first.reason).toContain('publish_suggestions');
+    const firstEventId = store.readLatestTrigger()?.eventId;
 
     const second = handleStopHookEvent(
       {
@@ -109,6 +110,7 @@ describe('Stop hook handler', () => {
       {}
     );
     expect(second).toEqual({});
+    expect(store.readLatestTrigger()?.eventId).toBe(firstEventId);
   });
 
   it('triggers ask_question once in Mode 1B', () => {

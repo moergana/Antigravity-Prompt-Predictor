@@ -1,6 +1,6 @@
-import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
   AgyEnvironmentStatus,
@@ -18,6 +18,38 @@ import {
 
 export const INTERNAL_RECURSION_ENV = 'AGY_PROMPT_PREDICTOR_INTERNAL';
 
+const MAX_TURNS_PER_WORKER = 12;
+const WORKER_IDLE_TIMEOUT_MS = 15 * 60 * 1000;
+const WORKER_INIT_TIMEOUT_MS = 20_000;
+const WORKER_GRACEFUL_SHUTDOWN_MS = 2_500;
+
+function terminateProcessTree(child: ChildProcess): void {
+  const pid = child.pid;
+  if (child.exitCode !== null) return;
+  if (process.platform === 'win32' && typeof pid === 'number' && pid > 0) {
+    // Use taskkill /T /F so any embedded language server child spawned by agy.exe is also terminated
+    try {
+      const killer = spawn('taskkill.exe', ['/PID', String(pid), '/T', '/F'], {
+        windowsHide: true,
+        stdio: 'ignore'
+      });
+      killer.unref?.();
+      return;
+    } catch {
+      // Fall back to Node child.kill()
+    }
+  }
+  try {
+    child.kill('SIGKILL');
+  } catch {
+    try {
+      child.kill();
+    } catch {
+      // Ignore already-exited process
+    }
+  }
+}
+
 interface ExecResult {
   stdout: string;
   stderr: string;
@@ -25,17 +57,40 @@ interface ExecResult {
   timedOut: boolean;
 }
 
+interface StreamResultEvent {
+  event?: string;
+  result?: {
+    status?: string;
+    response?: string;
+    error?: string;
+    structured_output?: unknown;
+  };
+}
+
+interface QueuedTurn {
+  prompt: string;
+  timeoutMs: number;
+  signal?: AbortSignal;
+  resolve: (responseText: string) => void;
+  reject: (err: Error) => void;
+  onAbort?: () => void;
+}
+
+let cachedAgyExecutable: string | undefined;
+
 function runCommand(
   executable: string,
   args: string[],
   timeoutMs: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  cwd?: string
 ): Promise<ExecResult> {
   return new Promise((resolve) => {
     const child = execFile(
       executable,
       args,
       {
+        cwd,
         timeout: timeoutMs,
         maxBuffer: 4 * 1024 * 1024,
         windowsHide: true,
@@ -65,8 +120,13 @@ function runCommand(
 
 /**
  * Locates the `agy` CLI executable on PATH or common platform install directories.
+ * Caches the resolved path to avoid repeated `where.exe` / `which` spawns on every prediction.
  */
-export async function findAgyExecutable(): Promise<string | undefined> {
+export async function findAgyExecutable(forceRefresh = false): Promise<string | undefined> {
+  if (!forceRefresh && cachedAgyExecutable && existsSync(cachedAgyExecutable)) {
+    return cachedAgyExecutable;
+  }
+
   const candidates: string[] = [];
 
   if (process.platform === 'win32') {
@@ -91,16 +151,19 @@ export async function findAgyExecutable(): Promise<string | undefined> {
       .map((line) => line.trim())
       .find((line) => line.length > 0 && existsSync(line));
     if (firstPath) {
+      cachedAgyExecutable = firstPath;
       return firstPath;
     }
   }
 
   for (const candidate of candidates) {
     if (existsSync(candidate)) {
+      cachedAgyExecutable = candidate;
       return candidate;
     }
   }
 
+  cachedAgyExecutable = undefined;
   return undefined;
 }
 
@@ -169,13 +232,14 @@ export function resolveSubscriptionModel(
  */
 export async function checkAgyEnvironment(): Promise<AgyEnvironmentStatus> {
   const checkedAt = new Date().toISOString();
-  const executablePath = await findAgyExecutable();
+  const executablePath = await findAgyExecutable(true);
 
   if (!executablePath) {
     return {
       installed: false,
       authenticated: false,
-      message: '未检测到本机安装的 Antigravity CLI (agy)。请先安装 agy，或一键切换至模式 1A / 模式 3。',
+      message:
+        '未检测到本机安装的 Antigravity CLI (agy)。请先安装 agy，或一键切换至「主对话生成」或「自定义外部 API」。',
       checkedAt,
       models: []
     };
@@ -201,7 +265,8 @@ export async function checkAgyEnvironment(): Promise<AgyEnvironmentStatus> {
       installed: true,
       authenticated: false,
       executablePath,
-      message: '已检测到 agy CLI，但未获取到任何可用模型列表（返回为空或格式无法解析），请检查账号状态或点击重试。',
+      message:
+        '已检测到 agy CLI，但未获取到任何可用模型列表（返回为空或格式无法解析），请检查账号状态或点击重试。',
       checkedAt,
       models: []
     };
@@ -220,6 +285,517 @@ export async function checkAgyEnvironment(): Promise<AgyEnvironmentStatus> {
   };
 }
 
+/**
+ * Persistent warm `agy --input-format stream-json --output-format stream-json`
+ * worker that keeps one initialized CLI session alive in an isolated empty temp
+ * directory, eliminating ~6-12s of per-call cold startup and maximizing prompt cache reuse.
+ */
+export class AgyStreamWorker {
+  readonly modelId: string;
+  private readonly executablePath: string;
+  private child: ChildProcess | null = null;
+  private tempCwd = '';
+  private stdoutBuffer = '';
+  private stderrTail = '';
+  private readyPromise: Promise<void> | null = null;
+  private resolveReady: (() => void) | null = null;
+  private rejectReady: ((err: Error) => void) | null = null;
+  private activeTurn: QueuedTurn | null = null;
+  private activeTurnTimer: ReturnType<typeof setTimeout> | null = null;
+  private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private queue: QueuedTurn[] = [];
+  private turnsCompleted = 0;
+  private disposed = false;
+
+  constructor(executablePath: string, modelId: string) {
+    this.executablePath = executablePath;
+    this.modelId = modelId;
+  }
+
+  get isAlive(): boolean {
+    return !this.disposed && this.child !== null && this.child.exitCode === null;
+  }
+
+  get needsRecycle(): boolean {
+    return this.turnsCompleted >= MAX_TURNS_PER_WORKER;
+  }
+
+  /**
+   * Starts the background CLI process and resolves once `{"event":"init"}` arrives.
+   */
+  ensureStarted(): Promise<void> {
+    if (this.disposed) {
+      return Promise.reject(new Error('agy stream worker has been disposed'));
+    }
+    if (this.readyPromise) {
+      return this.readyPromise;
+    }
+
+    this.tempCwd = mkdtempSync(join(tmpdir(), 'agy-pp-worker-'));
+    const child = spawn(
+      this.executablePath,
+      [
+        '--model',
+        this.modelId,
+        '--disable-slash-commands',
+        '--input-format',
+        'stream-json',
+        '--output-format',
+        'stream-json'
+      ],
+      {
+        cwd: this.tempCwd,
+        windowsHide: true,
+        env: {
+          ...process.env,
+          [INTERNAL_RECURSION_ENV]: '1'
+        }
+      }
+    );
+    this.child = child;
+    this.stdoutBuffer = '';
+    this.stderrTail = '';
+
+    this.readyPromise = new Promise<void>((resolve, reject) => {
+      const initTimer = setTimeout(() => {
+        const err = new Error('agy 常驻工作进程初始化超时');
+        this.dispose(err);
+      }, WORKER_INIT_TIMEOUT_MS);
+      initTimer.unref?.();
+
+      this.resolveReady = () => {
+        clearTimeout(initTimer);
+        this.resolveReady = null;
+        this.rejectReady = null;
+        this.resetIdleTimer();
+        resolve();
+      };
+      this.rejectReady = (err: Error) => {
+        clearTimeout(initTimer);
+        this.resolveReady = null;
+        this.rejectReady = null;
+        reject(err);
+      };
+    });
+
+    child.stdout?.on('data', (chunk: Buffer) => {
+      this.handleStdoutChunk(chunk.toString('utf8'));
+    });
+
+    child.stderr?.on('data', (chunk: Buffer) => {
+      this.stderrTail = `${this.stderrTail}${chunk.toString('utf8')}`.slice(-1000);
+    });
+
+    child.on('error', (err) => {
+      this.dispose(new Error(`agy 常驻工作进程启动失败：${err.message}`));
+    });
+
+    child.on('exit', (code) => {
+      if (!this.disposed) {
+        const detail = this.stderrTail.trim().slice(0, 260);
+        const err = new Error(
+          detail
+            ? `agy 常驻工作进程意外退出（退出码 ${code ?? 'unknown'}）：${detail}`
+            : `agy 常驻工作进程意外退出（退出码 ${code ?? 'unknown'}）`
+        );
+        this.dispose(err);
+      }
+    });
+
+    return this.readyPromise;
+  }
+
+  /**
+   * Queues a single independent prediction prompt onto the persistent stream worker.
+   */
+  runTurn(prompt: string, timeoutMs: number, signal?: AbortSignal): Promise<string> {
+    if (signal?.aborted) {
+      return Promise.reject(new Error('预测请求已被新一轮对话取消。'));
+    }
+
+    return new Promise<string>((resolve, reject) => {
+      const item: QueuedTurn = {
+        prompt,
+        timeoutMs,
+        signal,
+        resolve,
+        reject
+      };
+
+      if (signal) {
+        const onAbort = () => {
+          const abortErr = new Error('预测请求已被新一轮对话取消。');
+          const queuedIdx = this.queue.indexOf(item);
+          if (queuedIdx !== -1) {
+            this.queue.splice(queuedIdx, 1);
+            item.reject(abortErr);
+            return;
+          }
+          if (this.activeTurn === item) {
+            // Recycle the worker when an in-flight turn is aborted so stdout framing never desyncs
+            this.activeTurn = null;
+            this.clearActiveTurnTimer();
+            item.reject(abortErr);
+            this.dispose(abortErr, true);
+          }
+        };
+        item.onAbort = onAbort;
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+
+      this.queue.push(item);
+      void this.pumpQueue();
+    });
+  }
+
+  private async pumpQueue(): Promise<void> {
+    if (this.disposed || this.activeTurn || this.queue.length === 0) {
+      return;
+    }
+
+    this.clearIdleTimer();
+
+    try {
+      await this.ensureStarted();
+    } catch (err) {
+      const failure = err instanceof Error ? err : new Error(String(err));
+      this.failAllPending(failure);
+      return;
+    }
+
+    if (this.disposed || this.activeTurn || this.queue.length === 0) {
+      return;
+    }
+
+    const next = this.queue.shift();
+    if (!next) return;
+    if (next.signal?.aborted) {
+      next.reject(new Error('预测请求已被新一轮对话取消。'));
+      void this.pumpQueue();
+      return;
+    }
+
+    this.activeTurn = next;
+    this.activeTurnTimer = setTimeout(() => {
+      if (this.activeTurn === next) {
+        const timeoutErr = new Error(
+          `agy CLI 预测超时（>${Math.round(next.timeoutMs / 1000)}s）。`
+        );
+        this.detachTurnAbort(next);
+        this.activeTurn = null;
+        this.clearActiveTurnTimer();
+        next.reject(timeoutErr);
+        this.dispose(timeoutErr, true);
+      }
+    }, next.timeoutMs);
+    this.activeTurnTimer.unref?.();
+
+    const message = `${JSON.stringify({
+      event: 'user',
+      message: { content: next.prompt }
+    })}\n`;
+
+    try {
+      if (!this.child?.stdin || this.child.stdin.destroyed) {
+        throw new Error('agy 常驻工作进程输入流已关闭');
+      }
+      this.child.stdin.write(message);
+    } catch (err) {
+      const writeErr = err instanceof Error ? err : new Error(String(err));
+      this.detachTurnAbort(next);
+      this.activeTurn = null;
+      this.clearActiveTurnTimer();
+      next.reject(writeErr);
+      this.dispose(writeErr);
+    }
+  }
+
+  private handleStdoutChunk(chunk: string): void {
+    this.stdoutBuffer += chunk;
+    const lines = this.stdoutBuffer.split(/\r?\n/);
+    this.stdoutBuffer = lines.pop() ?? '';
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      let parsed: StreamResultEvent;
+      try {
+        parsed = JSON.parse(trimmed) as StreamResultEvent;
+      } catch {
+        continue;
+      }
+
+      if (parsed.event === 'init') {
+        this.resolveReady?.();
+        continue;
+      }
+
+      if (parsed.event === 'result') {
+        const current = this.activeTurn;
+        if (!current) continue;
+
+        this.detachTurnAbort(current);
+        this.activeTurn = null;
+        this.clearActiveTurnTimer();
+
+        const res = parsed.result;
+        if (res?.status && res.status !== 'SUCCESS') {
+          const detail = (res.error || this.stderrTail).trim().slice(0, 320);
+          if (/auth|login|sign\s*in/i.test(detail)) {
+            current.reject(
+              new Error('agy CLI 尚未登录，请先在终端运行 `agy` 完成账号登录，或切换至其他模式。')
+            );
+          } else {
+            current.reject(new Error(`agy CLI 执行失败（${res.status}）：${detail || '未知错误'}`));
+          }
+          // Recycle after an error turn to ensure clean state
+          this.dispose(new Error('worker recycled after error'));
+          return;
+        }
+
+        this.turnsCompleted += 1;
+        current.resolve(res?.response ?? '');
+
+        if (this.turnsCompleted >= MAX_TURNS_PER_WORKER && this.queue.length === 0) {
+          this.dispose();
+          return;
+        }
+
+        if (this.queue.length > 0) {
+          void this.pumpQueue();
+        } else {
+          this.resetIdleTimer();
+        }
+      }
+    }
+  }
+
+  private detachTurnAbort(turn: QueuedTurn): void {
+    if (turn.signal && turn.onAbort) {
+      turn.signal.removeEventListener('abort', turn.onAbort);
+    }
+  }
+
+  private clearActiveTurnTimer(): void {
+    if (this.activeTurnTimer) {
+      clearTimeout(this.activeTurnTimer);
+      this.activeTurnTimer = null;
+    }
+  }
+
+  private clearIdleTimer(): void {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+  }
+
+  private resetIdleTimer(): void {
+    this.clearIdleTimer();
+    if (this.disposed) return;
+    this.idleTimer = setTimeout(() => {
+      if (!this.activeTurn && this.queue.length === 0) {
+        this.dispose();
+      }
+    }, WORKER_IDLE_TIMEOUT_MS);
+    this.idleTimer.unref?.();
+  }
+
+  private failAllPending(error: Error): void {
+    if (this.activeTurn) {
+      const turn = this.activeTurn;
+      this.activeTurn = null;
+      this.detachTurnAbort(turn);
+      turn.reject(error);
+    }
+    while (this.queue.length > 0) {
+      const turn = this.queue.shift();
+      if (!turn) continue;
+      this.detachTurnAbort(turn);
+      turn.reject(error);
+    }
+  }
+
+  dispose(reason?: Error, forceImmediate = false): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.clearActiveTurnTimer();
+    this.clearIdleTimer();
+
+    const err = reason ?? new Error('agy 常驻工作进程已关闭');
+    this.rejectReady?.(err);
+    this.failAllPending(err);
+
+    const child = this.child;
+    this.child = null;
+    if (child) {
+      try {
+        child.stdin?.end();
+      } catch {
+        // Ignore pipe close errors
+      }
+      if (child.exitCode === null) {
+        if (forceImmediate) {
+          terminateProcessTree(child);
+        } else {
+          // Give agy CLI a brief window to shut down its embedded server gracefully on EOF,
+          // then tree-kill if it has not exited yet so zero orphan processes remain.
+          const killTimer = setTimeout(() => {
+            terminateProcessTree(child);
+          }, WORKER_GRACEFUL_SHUTDOWN_MS);
+          killTimer.unref?.();
+          child.once('exit', () => {
+            clearTimeout(killTimer);
+          });
+        }
+      }
+    }
+
+    if (this.tempCwd) {
+      const dir = this.tempCwd;
+      this.tempCwd = '';
+      const cleanupDir = () => {
+        try {
+          rmSync(dir, { recursive: true, force: true });
+        } catch {
+          // Ignore best-effort cleanup failure
+        }
+      };
+      if (child && child.exitCode === null) {
+        child.once('exit', () => {
+          setTimeout(cleanupDir, 300).unref?.();
+        });
+      } else {
+        cleanupDir();
+      }
+    }
+  }
+}
+
+let activeWorker: AgyStreamWorker | null = null;
+let exitHookRegistered = false;
+
+function registerProcessExitCleanup(): void {
+  if (exitHookRegistered) return;
+  exitHookRegistered = true;
+  process.once('exit', () => {
+    disposeAgyWorker(true);
+  });
+}
+
+function getOrCreateWorker(executablePath: string, modelId: string): AgyStreamWorker {
+  registerProcessExitCleanup();
+  if (activeWorker && activeWorker.modelId === modelId && activeWorker.isAlive && !activeWorker.needsRecycle) {
+    return activeWorker;
+  }
+  if (activeWorker) {
+    activeWorker.dispose();
+    activeWorker = null;
+  }
+  const worker = new AgyStreamWorker(executablePath, modelId);
+  activeWorker = worker;
+  return worker;
+}
+
+/**
+ * Pre-warms a persistent `agy` stream-json worker in the background so the very
+ * first prediction turn skips CLI startup overhead.
+ */
+export async function warmupAgyWorker(modelId: string): Promise<void> {
+  const trimmed = modelId.trim();
+  if (!trimmed) return;
+  const executablePath = await findAgyExecutable();
+  if (!executablePath) return;
+
+  const worker = getOrCreateWorker(executablePath, trimmed);
+  try {
+    await worker.ensureStarted();
+  } catch {
+    if (activeWorker === worker) {
+      activeWorker = null;
+    }
+  }
+}
+
+/**
+ * Cleanly terminates the persistent `agy` worker (e.g. on server shutdown or mode change).
+ */
+export function disposeAgyWorker(forceImmediate = false): void {
+  if (activeWorker) {
+    activeWorker.dispose(undefined, forceImmediate);
+    activeWorker = null;
+  }
+}
+
+async function runOneShotAgyCli(
+  executablePath: string,
+  modelId: string,
+  combinedPrompt: string,
+  config: PluginConfig,
+  signal?: AbortSignal
+): Promise<ReturnType<typeof parseSuggestionsFromText>> {
+  const tempCwd = mkdtempSync(join(tmpdir(), 'agy-pp-oneshot-'));
+  try {
+    const args = [
+      '-p',
+      combinedPrompt,
+      '--model',
+      modelId,
+      '--disable-slash-commands',
+      '--output-format',
+      'json',
+      '--json-schema',
+      JSON.stringify(PREDICTION_JSON_SCHEMA)
+    ];
+
+    const result = await runCommand(
+      executablePath,
+      args,
+      config.subscription.timeoutMs,
+      signal,
+      tempCwd
+    );
+
+    if (signal?.aborted) {
+      throw new Error('预测请求已被新一轮对话取消。');
+    }
+    if (result.timedOut) {
+      throw new Error(`agy CLI 预测超时（>${Math.round(config.subscription.timeoutMs / 1000)}s）。`);
+    }
+    if (result.exitCode !== 0) {
+      const detail = (result.stderr || result.stdout).trim().slice(0, 320);
+      if (/auth|login|sign\s*in/i.test(detail)) {
+        throw new Error('agy CLI 尚未登录，请先在终端运行 `agy` 完成账号登录，或切换至其他模式。');
+      }
+      throw new Error(`agy CLI 执行失败（退出码 ${result.exitCode}）：${detail || '无错误输出'}`);
+    }
+
+    try {
+      const envelope = JSON.parse(result.stdout) as {
+        structured_output?: unknown;
+        response?: string;
+      };
+      const structured = extractSuggestionsFromStructured(
+        envelope.structured_output,
+        config.suggestionCount
+      );
+      if (structured.length > 0) return structured;
+      if (typeof envelope.response === 'string') {
+        return parseSuggestionsFromText(envelope.response, config.suggestionCount);
+      }
+    } catch {
+      return parseSuggestionsFromText(result.stdout, config.suggestionCount);
+    }
+    return [];
+  } finally {
+    try {
+      rmSync(tempCwd, { recursive: true, force: true });
+    } catch {
+      // Ignore cleanup race on Windows
+    }
+  }
+}
+
 export async function predictWithAgyCli(
   messages: ConversationMessage[],
   config: PluginConfig,
@@ -229,66 +805,69 @@ export async function predictWithAgyCli(
   const executablePath = await findAgyExecutable();
   if (!executablePath) {
     throw new Error(
-      '未检测到本机安装的 agy CLI。请先安装 Antigravity CLI，或在设置中切换至模式 1A（内置）或模式 3（自定义 API）。'
+      '未检测到本机安装的 agy CLI。请先安装 Antigravity CLI，或在设置中切换至「主对话生成」或「自定义外部 API」。'
     );
   }
 
   const modelId = config.subscription.model.trim();
   if (!modelId) {
     throw new Error(
-      '未能获取到可用的订阅模型列表，无法确定预测模型。请先刷新模型列表检查 agy 登录状态，或切换至模式 1A / 模式 3。'
+      '未能获取到可用的订阅模型列表，无法确定预测模型。请先刷新模型列表检查 agy 登录状态，或切换至「主对话生成」/「自定义外部 API」。'
     );
   }
 
   const { systemPrompt, userPrompt } = buildPredictionPrompts(messages, config);
-  const combinedPrompt = `${systemPrompt}\n\n${userPrompt}`.slice(0, 14_000);
+  const streamPrompt = [
+    'IMPORTANT: Treat this message as a completely fresh, standalone request. Ignore any previous turns in this worker session. Do NOT invoke any tools.',
+    '',
+    systemPrompt,
+    '',
+    userPrompt
+  ]
+    .join('\n')
+    .slice(0, 14_000);
 
-  const args = [
-    '-p',
-    combinedPrompt,
-    '--model',
-    modelId,
-    '--output-format',
-    'json',
-    '--json-schema',
-    JSON.stringify(PREDICTION_JSON_SCHEMA)
-  ];
+  let suggestions: ReturnType<typeof parseSuggestionsFromText> = [];
+  let workerError: Error | undefined;
 
-  const result = await runCommand(executablePath, args, config.subscription.timeoutMs, signal);
-
-  if (signal?.aborted) {
-    throw new Error('预测请求已被新一轮对话取消。');
-  }
-  if (result.timedOut) {
-    throw new Error(`agy CLI 预测超时（>${Math.round(config.subscription.timeoutMs / 1000)}s）。`);
-  }
-  if (result.exitCode !== 0) {
-    const detail = (result.stderr || result.stdout).trim().slice(0, 320);
-    if (/auth|login|sign\s*in/i.test(detail)) {
-      throw new Error('agy CLI 尚未登录，请先在终端运行 `agy` 完成账号登录，或切换至其他模式。');
-    }
-    throw new Error(`agy CLI 执行失败（退出码 ${result.exitCode}）：${detail || '无错误输出'}`);
-  }
-
-  let suggestions = [] as ReturnType<typeof parseSuggestionsFromText>;
+  // Primary fast path: persistent warm `agy --input-format stream-json` worker
   try {
-    const envelope = JSON.parse(result.stdout) as {
-      structured_output?: unknown;
-      response?: string;
-    };
-    suggestions = extractSuggestionsFromStructured(
-      envelope.structured_output,
-      config.suggestionCount
-    );
-    if (suggestions.length === 0 && typeof envelope.response === 'string') {
-      suggestions = parseSuggestionsFromText(envelope.response, config.suggestionCount);
+    const worker = getOrCreateWorker(executablePath, modelId);
+    const responseText = await worker.runTurn(streamPrompt, config.subscription.timeoutMs, signal);
+    suggestions = parseSuggestionsFromText(responseText, config.suggestionCount);
+
+    // If worker hit its turn cap and recycled itself cleanly, pre-warm a replacement silently
+    if (worker.needsRecycle && activeWorker === worker) {
+      activeWorker = null;
+      void warmupAgyWorker(modelId);
     }
-  } catch {
-    suggestions = parseSuggestionsFromText(result.stdout, config.suggestionCount);
+  } catch (err) {
+    if (signal?.aborted) {
+      throw new Error('预测请求已被新一轮对话取消。');
+    }
+    workerError = err instanceof Error ? err : new Error(String(err));
+    if (/尚未登录|auth|login/i.test(workerError.message)) {
+      throw workerError;
+    }
+  }
+
+  // Fallback path: one-shot `agy -p` if persistent worker failed or returned unparseable output
+  if (suggestions.length === 0 && !signal?.aborted) {
+    const combinedPrompt = `${systemPrompt}\n\n${userPrompt}`.slice(0, 14_000);
+    suggestions = await runOneShotAgyCli(
+      executablePath,
+      modelId,
+      combinedPrompt,
+      config,
+      signal
+    );
   }
 
   if (suggestions.length === 0) {
-    throw new Error('agy CLI 返回结果中未能解析出有效预测建议，请尝试更换模型或重试。');
+    throw (
+      workerError ??
+      new Error('agy CLI 返回结果中未能解析出有效预测建议，请尝试更换模型或重试。')
+    );
   }
 
   return {

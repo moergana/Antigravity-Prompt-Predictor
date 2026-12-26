@@ -71,7 +71,7 @@ describe('transcript parser', () => {
     expect(twoTurns[3].content).toBe('第二轮回答');
   });
 
-  it('detects whether the latest turn already invoked a matching tool', () => {
+  it('detects whether the latest turn already invoked a matching tool (direct or lazy call_mcp_tool)', () => {
     const file = createTempTranscript([
       { type: 'USER_INPUT', content: '<USER_REQUEST>\nhello\n</USER_REQUEST>' },
       {
@@ -82,6 +82,22 @@ describe('transcript parser', () => {
 
     expect(hasLatestTurnCalledTool(file, ['publish_suggestions'])).toBe(true);
     expect(hasLatestTurnCalledTool(file, ['ask_question'])).toBe(false);
+
+    const lazyFile = createTempTranscript([
+      { type: 'USER_INPUT', content: '<USER_REQUEST>\nhello lazy\n</USER_REQUEST>' },
+      {
+        type: 'PLANNER_RESPONSE',
+        tool_calls: [
+          {
+            name: 'call_mcp_tool',
+            args: { ServerName: 'prompt-predictor_predictor', ToolName: 'publish_suggestions' }
+          }
+        ]
+      }
+    ]);
+
+    expect(hasLatestTurnCalledTool(lazyFile, ['publish_suggestions'])).toBe(true);
+    expect(hasLatestTurnCalledTool(lazyFile, ['ask_question'])).toBe(false);
   });
 
   it('stops tool lookup at the latest USER_INPUT boundary', () => {

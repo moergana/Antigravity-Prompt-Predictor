@@ -1,5 +1,5 @@
 <template>
-  <div class="pp-shell">
+  <div class="pp-shell" :class="{ 'is-compact': state.config.panelCompact && !showSettings }">
     <header class="pp-header">
       <div class="pp-header-left">
         <div class="pp-brand">
@@ -21,6 +21,16 @@
           {{ state.config.autoTrigger ? '自动: 开' : '自动: 关' }}
         </button>
         <button
+          v-if="!showSettings"
+          class="pp-btn pp-btn-sm"
+          :class="{ 'is-on': state.config.panelCompact }"
+          :disabled="busy"
+          title="切换右侧边栏的精简 / 标准布局"
+          @click="togglePanelCompact"
+        >
+          {{ state.config.panelCompact ? '精简' : '标准' }}
+        </button>
+        <button
           v-if="!showSettings && canManualTrigger"
           class="pp-btn pp-btn-sm"
           :disabled="busy || state.prediction.status === 'generating'"
@@ -33,6 +43,38 @@
         </button>
       </div>
     </header>
+
+    <!-- Compact multi-session switcher bar (only shown when 2+ conversations exist) -->
+    <nav
+      v-if="!showSettings && state.sessions.length > 1"
+      class="pp-session-bar"
+      aria-label="切换对话会话"
+    >
+      <button
+        v-if="showFollowLatestBtn"
+        type="button"
+        class="pp-session-pill pp-session-latest"
+        title="恢复自动跟随最新触发的对话"
+        @click="handleSelectSession('')"
+      >
+        最新
+      </button>
+      <button
+        v-for="session in state.sessions"
+        :key="session.conversationId"
+        type="button"
+        class="pp-session-pill"
+        :class="{ 'is-active': state.activeConversationId === session.conversationId }"
+        :title="sessionTooltip(session)"
+        @click="handleSelectSession(session.conversationId)"
+      >
+        <span class="pp-session-dot" :class="sessionDotClass(session.status)" aria-hidden="true"></span>
+        <span class="pp-session-title">{{ session.title }}</span>
+        <span v-if="session.suggestionCount > 0" class="pp-session-count">
+          {{ session.suggestionCount }}
+        </span>
+      </button>
+    </nav>
 
     <main class="pp-main">
       <SettingsView
@@ -62,6 +104,7 @@
           :mode="state.config.mode"
           :has-transcript-context="state.hasTranscriptContext"
           :busy="busy"
+          :compact="state.config.panelCompact"
           @select="handleSelectSuggestion"
           @append="handleAppendSuggestion"
           @retry="triggerPrediction"
@@ -76,6 +119,8 @@
       v-model="draftText"
       :sending="sending"
       :busy="busy"
+      :compact="state.config.panelCompact"
+      :send-shortcut="state.config.sendShortcut"
       :can-send-message="canSendMessage"
       :can-attach-context="canAttachContext"
       :config="state.config"
@@ -83,6 +128,7 @@
       @send="handleConfirmSend"
       @attach="attachAsContext"
       @copied="showToast('已复制草稿，可直接粘贴到原生输入框')"
+      @toggle-send-shortcut="toggleSendShortcut"
       @select-subscription-model="handleQuickSelectSubscriptionModel"
       @switch-mode="handleQuickSwitchMode"
       @recheck-agy="checkAgyStatus"
@@ -94,8 +140,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import type { PredictorMode, PromptSuggestion } from '../../src/shared/types.js';
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import type {
+  ConversationSessionSummary,
+  PredictionStatus,
+  PredictorMode,
+  PromptSuggestion
+} from '../../src/shared/types.js';
 import AgyBanner from './components/AgyBanner.vue';
 import DraftEditor from './components/DraftEditor.vue';
 import SettingsView from './components/SettingsView.vue';
@@ -107,10 +158,12 @@ const {
   sending,
   canSendMessage,
   canAttachContext,
+  pinnedConversationId,
   toastMessage,
   state,
   showToast,
   setPollingPaused,
+  selectSession,
   saveConfig,
   checkAgyStatus,
   triggerPrediction,
@@ -121,12 +174,67 @@ const {
 
 const showSettings = ref(false);
 const draftText = ref('');
+const draftsBySession = reactive<Record<string, string>>({});
 const selectedSuggestionId = ref('');
 const draftEditorRef = ref<InstanceType<typeof DraftEditor> | null>(null);
 
 watch(showSettings, (isOpen) => {
   setPollingPaused(isOpen);
 });
+
+// Preserve unsent draft text independently for each conversation session
+watch(
+  () => state.activeConversationId,
+  (nextId, prevId) => {
+    if (prevId && prevId !== nextId) {
+      draftsBySession[prevId] = draftText.value;
+    }
+    if (nextId && nextId !== prevId) {
+      draftText.value = draftsBySession[nextId] ?? '';
+      selectedSuggestionId.value = '';
+    }
+  }
+);
+
+watch(draftText, (val) => {
+  const key = state.activeConversationId;
+  if (key) {
+    draftsBySession[key] = val;
+  }
+});
+
+const showFollowLatestBtn = computed(
+  () =>
+    Boolean(pinnedConversationId.value) &&
+    state.sessions.length > 1 &&
+    state.sessions[0]?.conversationId !== pinnedConversationId.value
+);
+
+function sessionDotClass(status: PredictionStatus): string {
+  if (status === 'generating') return 'is-busy';
+  if (status === 'ready') return 'is-ok';
+  if (status === 'error') return 'is-err';
+  return 'is-idle';
+}
+
+function sessionTooltip(session: ConversationSessionSummary): string {
+  const statusMap: Record<PredictionStatus, string> = {
+    idle: '待预测',
+    generating: '预测中…',
+    ready: `已就绪（${session.suggestionCount} 条）`,
+    error: '预测失败'
+  };
+  return [
+    `${session.title} · ${statusMap[session.status]}`,
+    session.cwd ? `目录：${session.cwd}` : ''
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+async function handleSelectSession(conversationId: string) {
+  await selectSession(conversationId);
+}
 
 const canManualTrigger = computed(
   () => state.config.mode === 'subscription' || state.config.mode === 'custom_api'
@@ -135,13 +243,17 @@ const canManualTrigger = computed(
 const activeModeBadge = computed(() => {
   switch (state.config.mode) {
     case 'subscription':
-      return `模式 2 · 订阅`;
+      return '订阅模型';
     case 'builtin_panel':
-      return `模式 1A · 内置`;
+      return '侧边栏推送';
     case 'builtin_ask_question':
-      return `模式 1B · 原生卡片`;
+      return '原生卡片';
     case 'custom_api':
-      return `模式 3 · ${state.config.customApi.protocol === 'gemini' ? 'Gemini' : state.config.customApi.protocol === 'anthropic' ? 'Anthropic' : '自定义 API'}`;
+      return state.config.customApi.protocol === 'gemini'
+        ? 'Gemini API'
+        : state.config.customApi.protocol === 'anthropic'
+          ? 'Anthropic API'
+          : '自定义 API';
   }
 });
 
@@ -170,6 +282,24 @@ async function handleConfirmSend(text: string) {
 async function toggleAutoTrigger() {
   await saveConfig({ autoTrigger: !state.config.autoTrigger }, true);
   showToast(state.config.autoTrigger ? '已开启每轮自动预测' : '已切换为手动触发预测');
+}
+
+async function togglePanelCompact() {
+  const next = !state.config.panelCompact;
+  await saveConfig(
+    { panelCompact: next },
+    next ? '已切换为侧边栏精简布局' : '已恢复侧边栏标准布局'
+  );
+}
+
+async function toggleSendShortcut() {
+  const next = state.config.sendShortcut === 'enter' ? 'ctrl_enter' : 'enter';
+  await saveConfig(
+    { sendShortcut: next },
+    next === 'enter'
+      ? '发送快捷键已切换为 Enter（Shift+Enter 换行）'
+      : '发送快捷键已切换为 Ctrl+Enter（Enter 换行）'
+  );
 }
 
 async function switchToBuiltinPanel() {
@@ -202,10 +332,10 @@ async function handleQuickSwitchMode(mode: PredictorMode) {
     void checkAgyStatus();
   }
   const labels: Record<PredictorMode, string> = {
-    subscription: '模式 2 · 订阅模型',
-    builtin_panel: '模式 1A · 内置侧边栏',
-    builtin_ask_question: '模式 1B · 原生卡片',
-    custom_api: '模式 3 · 自定义 API'
+    subscription: '订阅账号模型（agy CLI）',
+    builtin_panel: '主对话生成 → 侧边栏草稿箱',
+    builtin_ask_question: '主对话生成 → 原生选择卡片',
+    custom_api: '自定义外部 API'
   };
   showToast(`已切换至 ${labels[mode]}`);
 }
@@ -292,6 +422,90 @@ onBeforeUnmount(() => {
   background: var(--pp-accent-bg);
 }
 
+.pp-session-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--pp-border-soft);
+  background: var(--pp-bg);
+  overflow-x: auto;
+  flex-shrink: 0;
+  scrollbar-width: thin;
+}
+
+.pp-session-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--pp-border);
+  background: var(--pp-surface);
+  color: var(--pp-text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  max-width: 170px;
+  flex-shrink: 0;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.pp-session-pill:hover {
+  background: var(--pp-surface-alt);
+  color: var(--pp-text);
+}
+
+.pp-session-pill.is-active {
+  background: var(--pp-accent-bg);
+  border-color: var(--pp-accent-border);
+  color: var(--pp-accent-text);
+  font-weight: 600;
+}
+
+.pp-session-latest {
+  border-style: dashed;
+  color: var(--pp-accent-text);
+  border-color: var(--pp-accent-border);
+}
+
+.pp-session-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--pp-text-tertiary);
+}
+
+.pp-session-dot.is-ok {
+  background: var(--pp-success-text);
+}
+
+.pp-session-dot.is-busy {
+  background: var(--pp-accent);
+  animation: pp-pulse 1.1s ease-in-out infinite;
+}
+
+.pp-session-dot.is-err {
+  background: var(--pp-danger-text);
+}
+
+.pp-session-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pp-session-count {
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--pp-surface-alt);
+  color: var(--pp-text-secondary);
+  font-size: 10px;
+  line-height: 1.4;
+}
+
 .pp-main {
   flex: 1;
   overflow-y: auto;
@@ -299,6 +513,15 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.pp-shell.is-compact .pp-header {
+  padding: 6px 10px;
+}
+
+.pp-shell.is-compact .pp-main {
+  padding: 8px 10px;
+  gap: 8px;
 }
 
 .pp-toast {

@@ -29,7 +29,7 @@ export async function runBackgroundPrediction(
   }
 
   throw new Error(
-    '当前为模式 1（内置主 Agent 生成模式），建议会在主对话完成回复时由主 Agent 推送；如需手动后台刷新，请切换至模式 2 或模式 3。'
+    '当前为主对话生成模式，建议会在主对话完成回复时由当前 Agent 推送；如需手动后台刷新，请切换至「订阅账号模型」或「自定义外部 API」。'
   );
 }
 
@@ -63,8 +63,8 @@ export async function testActiveProvider(config: PluginConfig): Promise<{ ok: bo
       ok: true,
       message:
         config.mode === 'builtin_panel'
-          ? '模式 1A（内置主 Agent → 侧边栏草稿箱）无需外部配置，已就绪。'
-          : '模式 1B（内置主 Agent → 原生 ask_question 卡片）无需外部配置，已就绪。'
+          ? '「主对话生成 → 侧边栏草稿箱」无需外部配置，已就绪。'
+          : '「主对话生成 → 原生选择卡片」无需外部配置，已就绪。'
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

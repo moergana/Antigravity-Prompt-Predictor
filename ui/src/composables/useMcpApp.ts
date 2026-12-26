@@ -5,12 +5,44 @@ import {
   applyHostFonts,
   applyHostStyleVariables
 } from '@modelcontextprotocol/ext-apps';
-import type { ConfigUpdatePatch, PanelStatePayload } from '../../../src/shared/types.js';
+import type {
+  ConfigUpdatePatch,
+  PanelStatePayload,
+  PublicPluginConfig,
+  SendShortcut
+} from '../../../src/shared/types.js';
+
+function normalizeSendShortcut(value: unknown, fallback: SendShortcut = 'ctrl_enter'): SendShortcut {
+  return value === 'enter' || value === 'ctrl_enter' ? value : fallback;
+}
+
+function mergePublicConfig(
+  incoming: Partial<PublicPluginConfig>,
+  current: PublicPluginConfig
+): PublicPluginConfig {
+  return {
+    ...INITIAL_STATE.config,
+    ...incoming,
+    panelCompact:
+      typeof incoming.panelCompact === 'boolean' ? incoming.panelCompact : current.panelCompact,
+    sendShortcut: normalizeSendShortcut(incoming.sendShortcut, current.sendShortcut),
+    subscription: {
+      ...INITIAL_STATE.config.subscription,
+      ...incoming.subscription
+    },
+    customApi: {
+      ...INITIAL_STATE.config.customApi,
+      ...incoming.customApi
+    }
+  };
+}
 
 const INITIAL_STATE: PanelStatePayload = {
   config: {
     mode: 'subscription',
     autoTrigger: true,
+    panelCompact: false,
+    sendShortcut: 'ctrl_enter',
     suggestionCount: 3,
     contextTurns: 2,
     maxCharsPerMessage: 2000,
@@ -40,7 +72,9 @@ const INITIAL_STATE: PanelStatePayload = {
     checkedAt: '',
     models: []
   },
-  hasTranscriptContext: false
+  hasTranscriptContext: false,
+  activeConversationId: undefined,
+  sessions: []
 };
 
 export function useMcpApp() {
@@ -50,6 +84,7 @@ export function useMcpApp() {
   const canSendMessage = ref(true);
   const canAttachContext = ref(true);
   const pollingPaused = ref(false);
+  const pinnedConversationId = ref('');
   const toastMessage = ref('');
   const state = reactive<PanelStatePayload>(structuredClone(INITIAL_STATE));
 
@@ -74,8 +109,9 @@ export function useMcpApp() {
     const data = payload as Partial<PanelStatePayload>;
     const canOverwriteConfig = options?.allowConfigOverwrite === true || !pollingPaused.value;
     if (data.config && canOverwriteConfig) {
-      if (JSON.stringify(state.config) !== JSON.stringify(data.config)) {
-        state.config = data.config;
+      const normalized = mergePublicConfig(data.config, state.config);
+      if (JSON.stringify(state.config) !== JSON.stringify(normalized)) {
+        state.config = normalized;
       }
     }
     if (data.prediction) {
@@ -90,6 +126,20 @@ export function useMcpApp() {
     }
     if (typeof data.hasTranscriptContext === 'boolean') {
       state.hasTranscriptContext = data.hasTranscriptContext;
+    }
+    if ('activeConversationId' in data) {
+      state.activeConversationId = data.activeConversationId;
+    }
+    if (Array.isArray(data.sessions)) {
+      if (JSON.stringify(state.sessions) !== JSON.stringify(data.sessions)) {
+        state.sessions = data.sessions;
+      }
+      if (
+        pinnedConversationId.value &&
+        !data.sessions.some((s) => s.conversationId === pinnedConversationId.value)
+      ) {
+        pinnedConversationId.value = '';
+      }
     }
   }
 
@@ -146,7 +196,10 @@ export function useMcpApp() {
     if (pollInFlight || !connected.value || pollingPaused.value) return;
     pollInFlight = true;
     try {
-      const payload = await callTool<PanelStatePayload>('get_panel_state');
+      const args = pinnedConversationId.value
+        ? { conversationId: pinnedConversationId.value }
+        : {};
+      const payload = await callTool<PanelStatePayload>('get_panel_state', args);
       if (payload && !pollingPaused.value) {
         applyPayload(payload);
       }
@@ -154,6 +207,20 @@ export function useMcpApp() {
       // Transient polling errors are ignored silently
     } finally {
       pollInFlight = false;
+    }
+  }
+
+  async function selectSession(conversationId: string): Promise<void> {
+    pinnedConversationId.value = conversationId;
+    if (!connected.value) return;
+    try {
+      const args = conversationId ? { conversationId } : {};
+      const payload = await callTool<PanelStatePayload>('get_panel_state', args);
+      if (payload) {
+        applyPayload(payload);
+      }
+    } catch {
+      // Fall back to next poll tick
     }
   }
 
@@ -165,7 +232,10 @@ export function useMcpApp() {
     if (pollingPaused.value) {
       return;
     }
-    const interval = state.prediction.status === 'generating' ? 750 : 1800;
+    const anyGenerating =
+      state.prediction.status === 'generating' ||
+      state.sessions.some((s) => s.status === 'generating');
+    const interval = anyGenerating ? 750 : 1800;
     pollTimer = window.setTimeout(async () => {
       if (pollingPaused.value) return;
       await refreshState();
@@ -189,17 +259,41 @@ export function useMcpApp() {
     }
   }
 
-  async function saveConfig(patch: ConfigUpdatePatch, quiet = false): Promise<boolean> {
+  async function saveConfig(
+    patch: ConfigUpdatePatch,
+    quietOrToast: boolean | string = false
+  ): Promise<boolean> {
     busy.value = true;
     try {
       const payload = await callTool<PanelStatePayload>(
         'save_config',
         patch as unknown as Record<string, unknown>
       );
+      const staleSendShortcut =
+        patch.sendShortcut !== undefined &&
+        payload?.config !== undefined &&
+        payload.config.sendShortcut !== patch.sendShortcut;
+      const stalePanelCompact =
+        patch.panelCompact !== undefined &&
+        payload?.config !== undefined &&
+        payload.config.panelCompact !== patch.panelCompact;
+
       if (payload) {
         applyPayload(payload, { allowConfigOverwrite: true });
       }
-      if (!quiet) {
+      // Keep the user's chosen UI options active locally even if the running MCP server binary is outdated
+      if (patch.sendShortcut !== undefined) {
+        state.config.sendShortcut = normalizeSendShortcut(patch.sendShortcut);
+      }
+      if (patch.panelCompact !== undefined) {
+        state.config.panelCompact = Boolean(patch.panelCompact);
+      }
+
+      if (staleSendShortcut || stalePanelCompact) {
+        showToast('已在当前面板生效；如需持久化保存请重启一次 Prompt Predictor MCP 服务', 4200);
+      } else if (typeof quietOrToast === 'string') {
+        showToast(quietOrToast);
+      } else if (!quietOrToast) {
         showToast('设置已保存并生效');
       }
       return true;
@@ -236,7 +330,9 @@ export function useMcpApp() {
     busy.value = true;
     state.prediction.status = 'generating';
     try {
-      const payload = await callTool<PanelStatePayload>('trigger_prediction');
+      const targetConvId = pinnedConversationId.value || state.activeConversationId;
+      const args = targetConvId ? { conversationId: targetConvId } : {};
+      const payload = await callTool<PanelStatePayload>('trigger_prediction', args);
       if (payload) {
         applyPayload(payload);
       }
@@ -355,10 +451,12 @@ export function useMcpApp() {
     canSendMessage,
     canAttachContext,
     pollingPaused,
+    pinnedConversationId,
     toastMessage,
     state,
     showToast,
     setPollingPaused,
+    selectSession,
     refreshState,
     saveConfig,
     checkAgyStatus,

@@ -132,9 +132,19 @@ export function hasLatestTurnCalledTool(
     if (!Array.isArray(entry.tool_calls)) continue;
     for (const call of entry.tool_calls) {
       const name = call?.name ?? '';
+      const lazyToolName =
+        name === 'call_mcp_tool' && typeof call?.args?.ToolName === 'string'
+          ? call.args.ToolName
+          : '';
+      const candidates = lazyToolName ? [name, lazyToolName] : [name];
       if (
-        toolNameSuffixes.some(
-          (suffix) => name === suffix || name.endsWith(`_${suffix}`) || name.endsWith(`/${suffix}`)
+        candidates.some((candidate) =>
+          toolNameSuffixes.some(
+            (suffix) =>
+              candidate === suffix ||
+              candidate.endsWith(`_${suffix}`) ||
+              candidate.endsWith(`/${suffix}`)
+          )
         )
       ) {
         return true;

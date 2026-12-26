@@ -21,10 +21,10 @@
       </div>
     </div>
 
-    <!-- Mode 2: Subscription (agy CLI) -->
+    <!-- Subscription (agy CLI) -->
     <div v-if="form.mode === 'subscription'" class="settings-block">
       <div class="block-head">
-        <span class="block-title">模式 2 · 订阅账号模型（agy CLI）</span>
+        <span class="block-title">订阅账号模型（agy CLI）</span>
         <button class="pp-btn pp-btn-sm" :disabled="busy" @click="$emit('recheck-agy')">
           刷新模型列表
         </button>
@@ -68,9 +68,9 @@
       </div>
     </div>
 
-    <!-- Mode 3: Custom External API -->
+    <!-- Custom External API -->
     <div v-if="form.mode === 'custom_api'" class="settings-block">
-      <div class="block-title">模式 3 · 自定义 API（支持 Gemini 及其他厂商）</div>
+      <div class="block-title">自定义外部 API（支持 Gemini 及其他厂商）</div>
 
       <div class="preset-row">
         <button
@@ -131,6 +131,30 @@
             清除
           </button>
         </div>
+      </label>
+    </div>
+
+    <!-- Side Panel Layout & Interaction -->
+    <div class="settings-block">
+      <div class="block-title">界面与发送交互</div>
+
+      <label class="switch-row">
+        <span>右侧边栏默认使用精简布局</span>
+        <input v-model="form.panelCompact" type="checkbox" />
+      </label>
+      <span class="field-help">
+        压缩右侧边栏的卡片间距与草稿区高度，更适合窄屏停靠；也可在侧边栏顶部随时一键切换。
+      </span>
+
+      <label class="field">
+        <span class="field-label">草稿编辑区发送快捷键</span>
+        <select v-model="form.sendShortcut" class="pp-select">
+          <option value="ctrl_enter">Ctrl + Enter 发送（Enter 换行，防误触推荐）</option>
+          <option value="enter">Enter 直接发送（Shift + Enter 换行）</option>
+        </select>
+        <span class="field-help">
+          也可点击草稿框右下角发送按钮旁的快捷键标签即时切换；中文输入法选词期间按 Enter 不会误发。
+        </span>
       </label>
     </div>
 
@@ -208,7 +232,8 @@ import type {
   CustomApiProtocol,
   OutputLanguage,
   PredictorMode,
-  PublicPluginConfig
+  PublicPluginConfig,
+  SendShortcut
 } from '../../../src/shared/types.js';
 
 interface ApiPreset {
@@ -226,23 +251,23 @@ const MODE_OPTIONS: Array<{
 }> = [
   {
     value: 'subscription',
-    title: '模式 2 · 订阅账号模型（agy CLI）',
-    desc: '后台调用当前订阅可用的轻量模型，不污染主对话上下文，免配外部 API Key。',
+    title: '订阅账号模型（agy CLI）',
+    desc: '后台常驻预热调用当前订阅可用的模型，零对话污染，免配外部 API Key。',
     badge: '默认推荐'
   },
   {
     value: 'builtin_panel',
-    title: '模式 1A · 内置主 Agent → 侧边栏草稿箱',
-    desc: '零外部依赖、免装 CLI，由主 Agent 推送候选至本面板，审查修改后再发送。'
+    title: '主对话生成 → 侧边栏草稿箱',
+    desc: '零外部依赖、免装 CLI，由当前主对话 Agent 推送候选至本面板，审查修改后再发送。'
   },
   {
     value: 'builtin_ask_question',
-    title: '模式 1B · 内置主 Agent → 原生 ask_question 卡片',
-    desc: '弹出 Antigravity 原生选择卡片（App/CLI/IDE 通用，点选后直接提交）。'
+    title: '主对话生成 → 原生选择卡片',
+    desc: '由当前主对话弹出 Antigravity 原生 ask_question 选择卡片（App/CLI/IDE 通用，点选即提交）。'
   },
   {
     value: 'custom_api',
-    title: '模式 3 · 自定义外部 API',
+    title: '自定义外部 API',
     desc: '接入你自己的 Gemini、OpenAI、DeepSeek、Anthropic 或本地 Ollama 模型。'
   }
 ];
@@ -310,6 +335,8 @@ function resolveInitialSubscriptionModel(): string {
 const form = reactive({
   mode: props.config.mode as PredictorMode,
   autoTrigger: props.config.autoTrigger,
+  panelCompact: Boolean(props.config.panelCompact),
+  sendShortcut: (props.config.sendShortcut === 'enter' ? 'enter' : 'ctrl_enter') as SendShortcut,
   suggestionCount: props.config.suggestionCount,
   contextTurns: props.config.contextTurns,
   language: props.config.language as OutputLanguage,
@@ -359,6 +386,8 @@ function buildPatch(): ConfigUpdatePatch {
   return {
     mode: form.mode,
     autoTrigger: form.autoTrigger,
+    panelCompact: form.panelCompact,
+    sendShortcut: form.sendShortcut,
     suggestionCount: form.suggestionCount,
     contextTurns: form.contextTurns,
     language: form.language,

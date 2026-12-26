@@ -9,19 +9,30 @@ import {
   ListToolsRequestSchema,
   ReadResourceRequestSchema
 } from '@modelcontextprotocol/sdk/types.js';
-import { checkAgyEnvironment, resolveSubscriptionModel } from '../providers/agy-cli-provider.js';
+import {
+  checkAgyEnvironment,
+  disposeAgyWorker,
+  resolveSubscriptionModel,
+  warmupAgyWorker
+} from '../providers/agy-cli-provider.js';
 import { runBackgroundPrediction, testActiveProvider } from '../providers/index.js';
-import { PluginStore, toPublicConfig } from '../shared/store.js';
+import {
+  deriveSessionTitle,
+  normalizeConversationKey,
+  PluginStore,
+  toPublicConfig
+} from '../shared/store.js';
 import { extractRecentMessages } from '../shared/transcript.js';
 import type {
   AgyEnvironmentStatus,
   ConfigUpdatePatch,
+  ConversationSessionSummary,
   PanelStatePayload,
   PromptSuggestion,
   TurnTriggerEvent
 } from '../shared/types.js';
 
-const APP_RESOURCE_URI = 'ui://prompt-predictor/panel.html';
+const PANEL_RESOURCE_URI = 'ui://prompt-predictor/panel.html';
 const APP_MIME_TYPE = 'text/html;profile=mcp-app';
 
 function parseDataDirArg(argv: string[]): string | undefined {
@@ -77,15 +88,19 @@ export class PromptPredictorService {
     models: []
   };
   private agyCheckInFlight: Promise<AgyEnvironmentStatus> | null = null;
-  private lastHandledEventId = '';
-  private activeAbortController: AbortController | null = null;
+  private handledEventIds = new Map<string, string>();
+  private activeAbortControllers = new Map<string, AbortController>();
   private pollTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(explicitDataDir?: string) {
     this.store = new PluginStore(explicitDataDir);
-    const existingTrigger = this.store.readLatestTrigger();
-    if (existingTrigger?.eventId) {
-      this.lastHandledEventId = existingTrigger.eventId;
+    for (const existing of this.store.readAllTriggers()) {
+      if (existing.eventId) {
+        this.handledEventIds.set(
+          normalizeConversationKey(existing.conversationId),
+          existing.eventId
+        );
+      }
     }
   }
 
@@ -105,7 +120,11 @@ export class PromptPredictorService {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
-    this.activeAbortController?.abort();
+    for (const controller of this.activeAbortControllers.values()) {
+      controller.abort();
+    }
+    this.activeAbortControllers.clear();
+    disposeAgyWorker();
   }
 
   async refreshAgyStatus(): Promise<AgyEnvironmentStatus> {
@@ -116,12 +135,16 @@ export class PromptPredictorService {
       .then((status) => {
         this.agyStatus = status;
         if (status.models.length > 0) {
-          const currentConfig = this.store.readConfig();
+          let currentConfig = this.store.readConfig();
           const resolved = resolveSubscriptionModel(currentConfig.subscription.model, status.models);
           if (resolved.autoSelected && resolved.model) {
-            this.store.updateConfig({
+            currentConfig = this.store.updateConfig({
               subscription: { model: resolved.model }
             });
+          }
+          if (currentConfig.mode === 'subscription' && resolved.model) {
+            // Non-blocking pre-warm so the first prediction turn runs with ~0ms cold start
+            void warmupAgyWorker(resolved.model);
           }
         }
         return status;
@@ -132,19 +155,80 @@ export class PromptPredictorService {
     return this.agyCheckInFlight;
   }
 
-  getPanelState(): PanelStatePayload {
+  getPanelState(requestedConversationId?: string): PanelStatePayload {
     const config = this.store.readConfig();
-    const prediction = this.store.readPredictionState();
-    const latestTrigger = this.store.readLatestTrigger();
-    const hasTranscriptContext = Boolean(
-      latestTrigger?.transcriptPath && existsSync(latestTrigger.transcriptPath)
+    const sessionStore = this.store.readSessionStore();
+    const allTriggers = this.store.readAllTriggers();
+    const triggersByConv = new Map<string, TurnTriggerEvent>();
+    for (const t of allTriggers) {
+      triggersByConv.set(normalizeConversationKey(t.conversationId), t);
+    }
+
+    // Merge recorded sessions with any newly triggered conversations that have not predicted yet
+    const summaryMap = new Map<string, ConversationSessionSummary>();
+    for (const session of Object.values(sessionStore.sessions)) {
+      const trigger = triggersByConv.get(session.conversationId);
+      const transcriptPath = trigger?.transcriptPath || session.transcriptPath;
+      summaryMap.set(session.conversationId, {
+        conversationId: session.conversationId,
+        title: session.title,
+        status: session.prediction.status,
+        suggestionCount: session.prediction.suggestions.length,
+        updatedAt: session.updatedAt || trigger?.timestamp || '',
+        cwd: session.cwd || trigger?.cwd,
+        hasTranscriptContext: Boolean(transcriptPath && existsSync(transcriptPath))
+      });
+    }
+
+    for (const [convKey, trigger] of triggersByConv.entries()) {
+      if (!summaryMap.has(convKey)) {
+        summaryMap.set(convKey, {
+          conversationId: convKey,
+          title: deriveSessionTitle(trigger.lastUserInput, trigger.cwd, convKey),
+          status: 'idle',
+          suggestionCount: 0,
+          updatedAt: trigger.timestamp || '',
+          cwd: trigger.cwd,
+          hasTranscriptContext: Boolean(trigger.transcriptPath && existsSync(trigger.transcriptPath))
+        });
+      }
+    }
+
+    const sessions = Array.from(summaryMap.values()).sort((a, b) =>
+      (b.updatedAt || '').localeCompare(a.updatedAt || '')
     );
+
+    const requestedKey = requestedConversationId?.trim();
+    const activeConversationId =
+      (requestedKey && summaryMap.has(requestedKey) ? requestedKey : undefined) ||
+      (sessionStore.activeConversationId && summaryMap.has(sessionStore.activeConversationId)
+        ? sessionStore.activeConversationId
+        : undefined) ||
+      sessions[0]?.conversationId;
+
+    const prediction = activeConversationId
+      ? sessionStore.sessions[activeConversationId]?.prediction ?? {
+          status: 'idle' as const,
+          conversationId: activeConversationId === 'default' ? undefined : activeConversationId,
+          suggestions: []
+        }
+      : this.store.readPredictionState();
+
+    const activeTrigger = activeConversationId
+      ? triggersByConv.get(activeConversationId)
+      : this.store.readLatestTrigger();
+    const activeTranscript =
+      activeTrigger?.transcriptPath ||
+      (activeConversationId ? sessionStore.sessions[activeConversationId]?.transcriptPath : undefined);
+    const hasTranscriptContext = Boolean(activeTranscript && existsSync(activeTranscript));
 
     return {
       config: toPublicConfig(config),
       prediction,
       agyStatus: this.agyStatus,
-      hasTranscriptContext
+      hasTranscriptContext,
+      activeConversationId,
+      sessions
     };
   }
 
@@ -163,142 +247,207 @@ export class PromptPredictorService {
         ...(item.rationale?.trim() ? { rationale: item.rationale.trim() } : {})
       }));
 
-    const latestTrigger = this.store.readLatestTrigger();
-    this.store.writePredictionState({
-      status: 'ready',
-      conversationId: conversationId || latestTrigger?.conversationId,
-      transcriptPath: latestTrigger?.transcriptPath,
-      lastUserInput: latestTrigger?.lastUserInput,
-      suggestions,
-      sourceMode: 'builtin_panel',
-      sourceModel: 'current-main-agent',
-      updatedAt: new Date().toISOString()
-    });
+    const latestTrigger = this.store.readLatestTrigger(conversationId) || this.store.readLatestTrigger();
+    const convKey = normalizeConversationKey(conversationId || latestTrigger?.conversationId);
+    this.store.writeSessionPrediction(
+      convKey,
+      {
+        status: 'ready',
+        conversationId: convKey === 'default' ? undefined : convKey,
+        transcriptPath: latestTrigger?.transcriptPath,
+        lastUserInput: latestTrigger?.lastUserInput,
+        suggestions,
+        sourceMode: 'builtin_panel',
+        sourceModel: 'current-main-agent',
+        updatedAt: new Date().toISOString()
+      },
+      { cwd: latestTrigger?.cwd }
+    );
 
-    return this.getPanelState();
+    return this.getPanelState(convKey);
   }
 
   updateConfig(patch: ConfigUpdatePatch): PanelStatePayload {
-    const updated = this.store.updateConfig(patch);
+    let updated = this.store.updateConfig(patch);
     if (updated.mode === 'subscription') {
       if (!this.agyStatus.checkedAt) {
         void this.refreshAgyStatus();
       } else if (this.agyStatus.models.length > 0) {
         const resolved = resolveSubscriptionModel(updated.subscription.model, this.agyStatus.models);
         if (resolved.autoSelected && resolved.model) {
-          this.store.updateConfig({ subscription: { model: resolved.model } });
+          updated = this.store.updateConfig({ subscription: { model: resolved.model } });
+        }
+        if (resolved.model) {
+          // Pre-warm or switch warm worker immediately when user changes subscription model
+          void warmupAgyWorker(resolved.model);
         }
       }
+    } else {
+      // Free background agy worker process when switching away from Mode 2
+      disposeAgyWorker();
     }
     return this.getPanelState();
   }
 
   private checkForNewTurnTrigger(): void {
-    const trigger = this.store.readLatestTrigger();
-    if (!trigger || !trigger.eventId || trigger.eventId === this.lastHandledEventId) {
-      return;
-    }
-    this.lastHandledEventId = trigger.eventId;
+    const triggers = this.store.readAllTriggers();
+    if (triggers.length === 0) return;
 
     const config = this.store.readConfig();
-    if (!config.autoTrigger) {
-      return;
-    }
-    if (config.mode !== 'subscription' && config.mode !== 'custom_api') {
-      return;
-    }
+    for (const trigger of triggers) {
+      const convKey = normalizeConversationKey(trigger.conversationId);
+      if (!trigger.eventId || this.handledEventIds.get(convKey) === trigger.eventId) {
+        continue;
+      }
+      this.handledEventIds.set(convKey, trigger.eventId);
 
-    void this.executeBackgroundPrediction(trigger);
+      if (!config.autoTrigger) {
+        continue;
+      }
+      if (config.mode !== 'subscription' && config.mode !== 'custom_api') {
+        continue;
+      }
+
+      void this.executeBackgroundPrediction(trigger);
+    }
   }
 
-  async triggerManualPrediction(): Promise<PanelStatePayload> {
-    const trigger = this.store.readLatestTrigger();
-    if (!trigger || !trigger.transcriptPath) {
-      const prev = this.store.readPredictionState();
-      this.store.writePredictionState({
-        ...prev,
-        status: 'error',
-        error: '尚未捕获到对话上下文。请先在主对话中完成至少一轮问答后再试。',
-        updatedAt: new Date().toISOString()
-      });
-      return this.getPanelState();
+  async triggerManualPrediction(requestedConversationId?: string): Promise<PanelStatePayload> {
+    const requestedKey = requestedConversationId?.trim();
+    let trigger = requestedKey
+      ? this.store.readLatestTrigger(requestedKey)
+      : this.store.readLatestTrigger();
+
+    if (!trigger && requestedKey) {
+      const session = this.store.readSessionStore().sessions[requestedKey];
+      if (session?.transcriptPath) {
+        trigger = {
+          eventId: `manual-${Date.now()}`,
+          conversationId: session.conversationId,
+          transcriptPath: session.transcriptPath,
+          lastUserInput: session.lastUserInput ?? '',
+          cwd: session.cwd,
+          timestamp: new Date().toISOString()
+        };
+      }
     }
 
+    if (!trigger || !trigger.transcriptPath) {
+      const targetKey = requestedKey || this.store.readSessionStore().activeConversationId;
+      const prev = this.store.readPredictionState(targetKey);
+      this.store.writeSessionPrediction(targetKey, {
+        ...prev,
+        status: 'error',
+        error: '尚未捕获到该会话的对话上下文。请先在主对话中完成至少一轮问答后再试。',
+        updatedAt: new Date().toISOString()
+      });
+      return this.getPanelState(targetKey);
+    }
+
+    const convKey = normalizeConversationKey(trigger.conversationId);
     // Mark this trigger as handled so the background poll loop never double-fires and aborts our manual run
     if (trigger.eventId) {
-      this.lastHandledEventId = trigger.eventId;
+      this.handledEventIds.set(convKey, trigger.eventId);
     }
 
     await this.executeBackgroundPrediction(trigger);
-    return this.getPanelState();
+    return this.getPanelState(convKey);
   }
 
   async executeBackgroundPrediction(trigger: TurnTriggerEvent): Promise<void> {
     let config = this.store.readConfig();
+    const convKey = normalizeConversationKey(trigger.conversationId);
 
-    // Cancel any previous in-flight prediction when a fresher turn completes
-    this.activeAbortController?.abort();
+    // Cancel ONLY stale in-flight prediction belonging to this exact conversation
+    this.activeAbortControllers.get(convKey)?.abort();
     const controller = new AbortController();
-    this.activeAbortController = controller;
+    this.activeAbortControllers.set(convKey, controller);
 
-    // For subscription mode, verify agy environment and model list before running
-    if (config.mode === 'subscription') {
-      if (
-        !this.agyStatus.installed ||
-        !this.agyStatus.authenticated ||
-        this.agyStatus.models.length === 0
-      ) {
-        const status = await this.refreshAgyStatus();
-        if (!status.installed || !status.authenticated || status.models.length === 0) {
-          this.store.writePredictionState({
-            status: 'error',
-            conversationId: trigger.conversationId,
-            transcriptPath: trigger.transcriptPath,
-            lastUserInput: trigger.lastUserInput,
-            suggestions: this.store.readPredictionState().suggestions,
-            sourceMode: config.mode,
-            error: status.message || '未能获取到可用模型列表，请检查 agy CLI 状态后重试。',
-            updatedAt: new Date().toISOString()
-          });
+    const previousSuggestions = this.store.readPredictionState(convKey).suggestions;
+    this.store.writeSessionPrediction(
+      convKey,
+      {
+        status: 'generating',
+        conversationId: convKey === 'default' ? undefined : convKey,
+        transcriptPath: trigger.transcriptPath,
+        lastUserInput: trigger.lastUserInput,
+        suggestions: previousSuggestions,
+        sourceMode: config.mode,
+        sourceModel:
+          config.mode === 'subscription' ? config.subscription.model : config.customApi.model,
+        updatedAt: new Date().toISOString()
+      },
+      { cwd: trigger.cwd }
+    );
+
+    try {
+      // For subscription mode, verify agy environment and model list before running
+      if (config.mode === 'subscription') {
+        if (
+          !this.agyStatus.installed ||
+          !this.agyStatus.authenticated ||
+          this.agyStatus.models.length === 0
+        ) {
+          const status = await this.refreshAgyStatus();
+          if (controller.signal.aborted) return;
+          if (!status.installed || !status.authenticated || status.models.length === 0) {
+            this.store.writeSessionPrediction(
+              convKey,
+              {
+                status: 'error',
+                conversationId: convKey === 'default' ? undefined : convKey,
+                transcriptPath: trigger.transcriptPath,
+                lastUserInput: trigger.lastUserInput,
+                suggestions: previousSuggestions,
+                sourceMode: config.mode,
+                error: status.message || '未能获取到可用模型列表，请检查 agy CLI 状态后重试。',
+                updatedAt: new Date().toISOString()
+              },
+              { cwd: trigger.cwd, setActive: false }
+            );
+            return;
+          }
+        }
+
+        // Re-read config after refreshAgyStatus may have auto-selected models[0]
+        config = this.store.readConfig();
+        const resolved = resolveSubscriptionModel(config.subscription.model, this.agyStatus.models);
+        if (!resolved.model) {
+          this.store.writeSessionPrediction(
+            convKey,
+            {
+              status: 'error',
+              conversationId: convKey === 'default' ? undefined : convKey,
+              transcriptPath: trigger.transcriptPath,
+              lastUserInput: trigger.lastUserInput,
+              suggestions: previousSuggestions,
+              sourceMode: config.mode,
+              error: '未能获取到可用模型列表，请刷新模型列表或检查 agy CLI 状态。',
+              updatedAt: new Date().toISOString()
+            },
+            { cwd: trigger.cwd, setActive: false }
+          );
           return;
+        }
+        if (resolved.autoSelected) {
+          config = this.store.updateConfig({ subscription: { model: resolved.model } });
+          this.store.writeSessionPrediction(
+            convKey,
+            {
+              status: 'generating',
+              conversationId: convKey === 'default' ? undefined : convKey,
+              transcriptPath: trigger.transcriptPath,
+              lastUserInput: trigger.lastUserInput,
+              suggestions: previousSuggestions,
+              sourceMode: config.mode,
+              sourceModel: config.subscription.model,
+              updatedAt: new Date().toISOString()
+            },
+            { cwd: trigger.cwd, setActive: false }
+          );
         }
       }
 
-      // Re-read config after refreshAgyStatus may have auto-selected models[0]
-      config = this.store.readConfig();
-      const resolved = resolveSubscriptionModel(config.subscription.model, this.agyStatus.models);
-      if (!resolved.model) {
-        this.store.writePredictionState({
-          status: 'error',
-          conversationId: trigger.conversationId,
-          transcriptPath: trigger.transcriptPath,
-          lastUserInput: trigger.lastUserInput,
-          suggestions: this.store.readPredictionState().suggestions,
-          sourceMode: config.mode,
-          error: '未能获取到可用模型列表，请刷新模型列表或检查 agy CLI 状态。',
-          updatedAt: new Date().toISOString()
-        });
-        return;
-      }
-      if (resolved.autoSelected) {
-        config = this.store.updateConfig({ subscription: { model: resolved.model } });
-      }
-    }
-
-    const previousSuggestions = this.store.readPredictionState().suggestions;
-    this.store.writePredictionState({
-      status: 'generating',
-      conversationId: trigger.conversationId,
-      transcriptPath: trigger.transcriptPath,
-      lastUserInput: trigger.lastUserInput,
-      suggestions: previousSuggestions,
-      sourceMode: config.mode,
-      sourceModel:
-        config.mode === 'subscription' ? config.subscription.model : config.customApi.model,
-      updatedAt: new Date().toISOString()
-    });
-
-    try {
       const messages = extractRecentMessages(
         trigger.transcriptPath,
         config.contextTurns,
@@ -311,32 +460,44 @@ export class PromptPredictorService {
       const result = await runBackgroundPrediction(messages, config, controller.signal);
       if (controller.signal.aborted) return;
 
-      this.store.writePredictionState({
-        status: 'ready',
-        conversationId: trigger.conversationId,
-        transcriptPath: trigger.transcriptPath,
-        lastUserInput: trigger.lastUserInput,
-        suggestions: result.suggestions,
-        sourceMode: config.mode,
-        sourceModel: result.modelUsed,
-        latencyMs: result.latencyMs,
-        updatedAt: new Date().toISOString()
-      });
+      this.store.writeSessionPrediction(
+        convKey,
+        {
+          status: 'ready',
+          conversationId: convKey === 'default' ? undefined : convKey,
+          transcriptPath: trigger.transcriptPath,
+          lastUserInput: trigger.lastUserInput,
+          suggestions: result.suggestions,
+          sourceMode: config.mode,
+          sourceModel: result.modelUsed,
+          latencyMs: result.latencyMs,
+          updatedAt: new Date().toISOString()
+        },
+        { cwd: trigger.cwd, setActive: false }
+      );
     } catch (error) {
       if (controller.signal.aborted) return;
       const message = error instanceof Error ? error.message : String(error);
-      this.store.writePredictionState({
-        status: 'error',
-        conversationId: trigger.conversationId,
-        transcriptPath: trigger.transcriptPath,
-        lastUserInput: trigger.lastUserInput,
-        suggestions: previousSuggestions,
-        sourceMode: config.mode,
-        sourceModel:
-          config.mode === 'subscription' ? config.subscription.model : config.customApi.model,
-        error: message,
-        updatedAt: new Date().toISOString()
-      });
+      this.store.writeSessionPrediction(
+        convKey,
+        {
+          status: 'error',
+          conversationId: convKey === 'default' ? undefined : convKey,
+          transcriptPath: trigger.transcriptPath,
+          lastUserInput: trigger.lastUserInput,
+          suggestions: previousSuggestions,
+          sourceMode: config.mode,
+          sourceModel:
+            config.mode === 'subscription' ? config.subscription.model : config.customApi.model,
+          error: message,
+          updatedAt: new Date().toISOString()
+        },
+        { cwd: trigger.cwd, setActive: false }
+      );
+    } finally {
+      if (this.activeAbortControllers.get(convKey) === controller) {
+        this.activeAbortControllers.delete(convKey);
+      }
     }
   }
 }
@@ -358,7 +519,7 @@ export function createMcpServer(service: PromptPredictorService): Server {
   server.setRequestHandler(ListResourcesRequestSchema, async () => ({
     resources: [
       {
-        uri: APP_RESOURCE_URI,
+        uri: PANEL_RESOURCE_URI,
         name: 'Prompt Predictor Side Panel',
         description: 'Interactive next-prompt prediction and editable draft review side panel.',
         mimeType: APP_MIME_TYPE,
@@ -372,13 +533,13 @@ export function createMcpServer(service: PromptPredictorService): Server {
   }));
 
   server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
-    if (request.params.uri !== APP_RESOURCE_URI) {
+    if (request.params.uri !== PANEL_RESOURCE_URI) {
       throw new Error(`Unknown resource URI: ${request.params.uri}`);
     }
     return {
       contents: [
         {
-          uri: APP_RESOURCE_URI,
+          uri: PANEL_RESOURCE_URI,
           mimeType: APP_MIME_TYPE,
           text: loadPanelHtml(),
           _meta: {
@@ -404,14 +565,15 @@ export function createMcpServer(service: PromptPredictorService): Server {
         },
         _meta: {
           ui: {
-            resourceUri: APP_RESOURCE_URI,
+            resourceUri: PANEL_RESOURCE_URI,
             visibility: ['model', 'app']
           },
           'com.google.antigravity/ui': {
             entrypoints: [
               {
                 type: 'aux_pane',
-                title: 'Prompt Predictor'
+                title: 'Prompt Predictor',
+                hideFloatingComposer: true
               }
             ]
           }
@@ -450,10 +612,13 @@ export function createMcpServer(service: PromptPredictorService): Server {
       {
         name: 'get_panel_state',
         title: 'Get Panel State',
-        description: 'Returns redacted configuration, latest predictions, and agy preflight status.',
+        description:
+          'Returns redacted configuration, latest predictions (optionally scoped to a specific conversationId), session summaries, and agy preflight status.',
         inputSchema: {
           type: 'object',
-          properties: {}
+          properties: {
+            conversationId: { type: 'string' }
+          }
         },
         _meta: {
           ui: {
@@ -473,6 +638,8 @@ export function createMcpServer(service: PromptPredictorService): Server {
               enum: ['builtin_panel', 'builtin_ask_question', 'subscription', 'custom_api']
             },
             autoTrigger: { type: 'boolean' },
+            panelCompact: { type: 'boolean' },
+            sendShortcut: { type: 'string', enum: ['ctrl_enter', 'enter'] },
             suggestionCount: { type: 'number' },
             contextTurns: { type: 'number' },
             maxCharsPerMessage: { type: 'number' },
@@ -522,10 +689,13 @@ export function createMcpServer(service: PromptPredictorService): Server {
       {
         name: 'trigger_prediction',
         title: 'Run Prediction Now',
-        description: 'Manually triggers background prediction for the most recent conversation turn.',
+        description:
+          'Manually triggers background prediction for the selected or most recent conversation turn.',
         inputSchema: {
           type: 'object',
-          properties: {}
+          properties: {
+            conversationId: { type: 'string' }
+          }
         },
         _meta: {
           ui: {
@@ -595,7 +765,9 @@ export function createMcpServer(service: PromptPredictorService): Server {
       }
 
       case 'get_panel_state': {
-        const payload = service.getPanelState();
+        const conversationId =
+          typeof args.conversationId === 'string' ? args.conversationId : undefined;
+        const payload = service.getPanelState(conversationId);
         return {
           content: [{ type: 'text', text: JSON.stringify(payload) }],
           structuredContent: payload as unknown as Record<string, unknown>
@@ -620,7 +792,9 @@ export function createMcpServer(service: PromptPredictorService): Server {
       }
 
       case 'trigger_prediction': {
-        const payload = await service.triggerManualPrediction();
+        const conversationId =
+          typeof args.conversationId === 'string' ? args.conversationId : undefined;
+        const payload = await service.triggerManualPrediction(conversationId);
         return {
           content: [
             {
