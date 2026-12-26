@@ -1,6 +1,6 @@
 {
   "name": "antigravity-prompt-predictor",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
   "description": "Predicts editable next-prompt suggestions for Google Antigravity with built-in, subscription (agy CLI), and custom API modes.",

@@ -1,17 +1,27 @@
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
+import { inferAppDataDirFromTranscriptPath } from './paths.js';
 
 const require = createRequire(import.meta.url);
 
-interface CachedTitleEntry {
+interface CachedAnnotationMeta {
   sig: string;
   title: string;
+  viewTimeMs: number;
+  mtimeNs: bigint;
 }
 
-const pbtxtTitleCache = new Map<string, CachedTitleEntry>();
+const pbtxtMetaCache = new Map<string, CachedAnnotationMeta>();
 let sqliteSummaryCache: { sig: string; titles: Map<string, string> } | null = null;
+let latestViewedScanCache: {
+  scannedAt: number;
+  root: string;
+  value?: { conversationId: string; viewTimeMs: number; mtimeNs: bigint };
+} | null = null;
+
+const LATEST_VIEW_SCAN_TTL_MS = 450;
 
 /**
  * Resolve the local Antigravity app data root (e.g. ~/.gemini/antigravity).
@@ -90,29 +100,157 @@ export function parseAnnotationPbtxtTitle(rawText: string): string {
   return '';
 }
 
+/**
+ * Extract `last_user_view_time` (in epoch ms) from Antigravity `annotations/<conversationId>.pbtxt`.
+ */
+export function parseAnnotationPbtxtLastViewTimeMs(rawText: string): number {
+  if (!rawText) return 0;
+  const blockMatch = rawText.match(/last_user_view_time\s*:\s*\{([^}]*)\}/);
+  if (!blockMatch) return 0;
+  const body = blockMatch[1];
+  const secMatch = body.match(/\bseconds\s*:\s*(\d+)/);
+  if (!secMatch) return 0;
+  const nanoMatch = body.match(/\bnanos\s*:\s*(\d+)/);
+  const seconds = Number(secMatch[1]);
+  const nanos = nanoMatch ? Number(nanoMatch[1]) : 0;
+  if (!Number.isFinite(seconds) || seconds <= 0) return 0;
+  return seconds * 1000 + (Number.isFinite(nanos) && nanos > 0 ? Math.floor(nanos / 1_000_000) : 0);
+}
+
+function readAnnotationMeta(pbtxtPath: string): CachedAnnotationMeta | undefined {
+  try {
+    if (!existsSync(pbtxtPath)) return undefined;
+    const stat = statSync(pbtxtPath, { bigint: true });
+    const sig = `${stat.mtimeNs}:${stat.size}`;
+    const cached = pbtxtMetaCache.get(pbtxtPath);
+    if (cached && cached.sig === sig) {
+      return cached;
+    }
+    const raw = readFileSync(pbtxtPath, 'utf8');
+    const meta: CachedAnnotationMeta = {
+      sig,
+      title: parseAnnotationPbtxtTitle(raw),
+      viewTimeMs: parseAnnotationPbtxtLastViewTimeMs(raw),
+      mtimeNs: stat.mtimeNs
+    };
+    pbtxtMetaCache.set(pbtxtPath, meta);
+    if (pbtxtMetaCache.size > 512) {
+      const oldest = pbtxtMetaCache.keys().next().value;
+      if (oldest) pbtxtMetaCache.delete(oldest);
+    }
+    return meta;
+  } catch {
+    return undefined;
+  }
+}
+
 function readAnnotationTitle(conversationId: string, antigravityRoot: string): string {
   const safeId = conversationId.trim();
   if (!safeId || safeId === 'default' || /[\\/\0]/.test(safeId)) return '';
+  return readAnnotationMeta(join(antigravityRoot, 'annotations', `${safeId}.pbtxt`))?.title ?? '';
+}
 
-  const pbtxtPath = join(antigravityRoot, 'annotations', `${safeId}.pbtxt`);
-  try {
-    if (!existsSync(pbtxtPath)) return '';
-    const stat = statSync(pbtxtPath);
-    const sig = `${Math.trunc(stat.mtimeMs)}:${stat.size}`;
-    const cached = pbtxtTitleCache.get(pbtxtPath);
-    if (cached && cached.sig === sig) {
-      return cached.title;
-    }
-    const title = parseAnnotationPbtxtTitle(readFileSync(pbtxtPath, 'utf8'));
-    pbtxtTitleCache.set(pbtxtPath, { sig, title });
-    if (pbtxtTitleCache.size > 256) {
-      const oldest = pbtxtTitleCache.keys().next().value;
-      if (oldest) pbtxtTitleCache.delete(oldest);
-    }
-    return title;
-  } catch {
-    return '';
+/**
+ * Finds the conversation most recently viewed by the user inside Antigravity by scanning
+ * `annotations/*.pbtxt` `last_user_view_time` (tie-breaking on file `mtimeNs`).
+ */
+export function detectLatestViewedAntigravityConversation(options?: {
+  antigravityRoot?: string;
+}): { conversationId: string; viewTimeMs: number; mtimeNs: bigint } | undefined {
+  const root = options?.antigravityRoot ?? resolveAntigravityRoot();
+  const bypassThrottle = Boolean(options?.antigravityRoot);
+  if (
+    !bypassThrottle &&
+    latestViewedScanCache &&
+    latestViewedScanCache.root === root &&
+    Date.now() - latestViewedScanCache.scannedAt < LATEST_VIEW_SCAN_TTL_MS
+  ) {
+    return latestViewedScanCache.value;
   }
+
+  const annotationsDir = join(root, 'annotations');
+  if (!existsSync(annotationsDir)) {
+    return undefined;
+  }
+
+  let best: { conversationId: string; viewTimeMs: number; mtimeNs: bigint } | undefined;
+  try {
+    for (const file of readdirSync(annotationsDir)) {
+      if (!file.endsWith('.pbtxt')) continue;
+      const conversationId = file.slice(0, -'.pbtxt'.length).trim();
+      if (!conversationId || conversationId === 'default') continue;
+      const meta = readAnnotationMeta(join(annotationsDir, file));
+      if (!meta || meta.viewTimeMs <= 0) continue;
+      if (
+        !best ||
+        meta.viewTimeMs > best.viewTimeMs ||
+        (meta.viewTimeMs === best.viewTimeMs && meta.mtimeNs > best.mtimeNs)
+      ) {
+        best = { conversationId, viewTimeMs: meta.viewTimeMs, mtimeNs: meta.mtimeNs };
+      }
+    }
+  } catch {
+    return undefined;
+  }
+
+  if (!bypassThrottle) {
+    latestViewedScanCache = { scannedAt: Date.now(), root, value: best };
+  }
+  return best;
+}
+
+/**
+ * Resolves the transcript log path for a conversation under `<antigravityRoot>/brain/<id>/`.
+ */
+export function resolveAntigravityTranscriptPath(
+  conversationId?: string,
+  options?: { antigravityRoot?: string }
+): string | undefined {
+  const safeId = conversationId?.trim();
+  if (!safeId || safeId === 'default' || /[\\/\0]/.test(safeId)) return undefined;
+  const root = options?.antigravityRoot ?? resolveAntigravityRoot();
+  const logsDir = join(root, 'brain', safeId, '.system_generated', 'logs');
+  for (const name of ['transcript_full.jsonl', 'transcript.jsonl']) {
+    const candidate = join(logsDir, name);
+    if (existsSync(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+/**
+ * Returns true when an Antigravity conversation no longer exists on disk
+ * (its transcript, `brain/<id>`, `conversations/<id>.db/.pb`, and annotation have all gone).
+ * Never returns true for synthetic non-UUID IDs without a `/brain/` transcript path.
+ */
+export function isAntigravityConversationDeleted(params: {
+  conversationId: string;
+  transcriptPath?: string;
+  antigravityRoot?: string;
+}): boolean {
+  const id = params.conversationId.trim();
+  if (!id || id === 'default' || /[\\/\0]/.test(id)) return false;
+
+  const inferredRoot = inferAppDataDirFromTranscriptPath(params.transcriptPath);
+  if (inferredRoot && existsSync(inferredRoot)) {
+    if (params.transcriptPath && existsSync(params.transcriptPath)) return false;
+    if (existsSync(join(inferredRoot, 'brain', id))) return false;
+    if (existsSync(join(inferredRoot, 'conversations', `${id}.db`))) return false;
+    if (existsSync(join(inferredRoot, 'conversations', `${id}.pb`))) return false;
+    return true;
+  }
+
+  if (!UUID_RE.test(id)) return false;
+  const root = params.antigravityRoot;
+  if (!root) return false;
+  if (!existsSync(join(root, 'conversations')) && !existsSync(join(root, 'brain'))) {
+    return false;
+  }
+  if (params.transcriptPath && existsSync(params.transcriptPath)) return false;
+  if (existsSync(join(root, 'conversations', `${id}.db`))) return false;
+  if (existsSync(join(root, 'conversations', `${id}.pb`))) return false;
+  if (existsSync(join(root, 'brain', id))) return false;
+  if (existsSync(join(root, 'annotations', `${id}.pbtxt`))) return false;
+  return true;
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

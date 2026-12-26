@@ -151,6 +151,7 @@ export interface PanelStatePayload {
   agyStatus: AgyEnvironmentStatus;
   hasTranscriptContext: boolean;
   activeConversationId?: string;
+  hostFocusedConversationId?: string;
   sessions: ConversationSessionSummary[];
 }
 

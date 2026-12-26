@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import type {
   ConfigUpdatePatch,
@@ -10,9 +10,9 @@ import type {
   TurnTriggerEvent
 } from './types.js';
 import { resolveConversationDisplayTitle } from './antigravity-meta.js';
-import { getDataPaths } from './paths.js';
+import { getDataPaths, type DataPaths, type ResolveDataDirOptions } from './paths.js';
 
-const MAX_RETAINED_SESSIONS = 12;
+const MAX_RETAINED_SESSIONS = 50;
 
 interface PersistedTriggerFile extends TurnTriggerEvent {
   byConversation?: Record<string, TurnTriggerEvent>;
@@ -216,16 +216,33 @@ function readJsonSafe<T>(filePath: string): T | undefined {
 export class PluginStore {
   private readonly paths;
 
-  constructor(explicitDataDir?: string) {
-    this.paths = getDataPaths(explicitDataDir);
+  constructor(explicitDataDir?: string, options?: ResolveDataDirOptions) {
+    this.paths = getDataPaths(explicitDataDir, options);
   }
 
   get dataDir(): string {
     return this.paths.dataDir;
   }
 
+  get pathsInfo(): DataPaths {
+    return this.paths;
+  }
+
   get triggerPath(): string {
     return this.paths.triggerPath;
+  }
+
+  /**
+   * Cheap stat-based change signature for `latest-turn.json` so idle polling
+   * avoids repeated file reads and JSON parses when no new turn arrived.
+   */
+  getTriggerFileSignature(): string {
+    try {
+      const stat = statSync(this.paths.triggerPath);
+      return `${Math.trunc(stat.mtimeMs)}:${Math.trunc(stat.ctimeMs)}:${stat.size}`;
+    } catch {
+      return '';
+    }
   }
 
   readConfig(): PluginConfig {
@@ -469,5 +486,104 @@ export class PluginStore {
       byConversation: pruned
     };
     writeJsonAtomic(this.paths.triggerPath, payload, false);
+  }
+
+  /**
+   * Physically deletes persisted predictions and turn trigger records for one or more
+   * conversations from `predictions.json` and `latest-turn.json` (unlinking the trigger
+   * file when no records remain).
+   */
+  deleteConversations(conversationIds: string[]): string[] {
+    const targetKeys = new Set(
+      conversationIds
+        .filter((id) => typeof id === 'string' && id.trim().length > 0)
+        .map((id) => normalizeConversationKey(id))
+    );
+    if (targetKeys.size === 0) return [];
+
+    const removed = new Set<string>();
+
+    // 1. Delete from predictions.json
+    if (existsSync(this.paths.statePath)) {
+      const store = this.readSessionStore();
+      let changed = false;
+      for (const key of targetKeys) {
+        if (key in store.sessions) {
+          delete store.sessions[key];
+          removed.add(key);
+          changed = true;
+        }
+      }
+      if (store.activeConversationId && targetKeys.has(store.activeConversationId)) {
+        const remaining = Object.values(store.sessions).sort((a, b) =>
+          (b.updatedAt || '').localeCompare(a.updatedAt || '')
+        );
+        store.activeConversationId = remaining[0]?.conversationId;
+        changed = true;
+      }
+      if (changed) {
+        writeJsonAtomic(this.paths.statePath, store, false);
+      }
+    }
+
+    // 2. Delete from latest-turn.json (or unlink completely when empty)
+    const raw = readJsonSafe<PersistedTriggerFile>(this.paths.triggerPath);
+    if (raw && typeof raw === 'object') {
+      const map: Record<string, TurnTriggerEvent> = {};
+      if (raw.byConversation && typeof raw.byConversation === 'object') {
+        Object.assign(map, raw.byConversation);
+      } else if (typeof raw.eventId === 'string' && raw.eventId) {
+        map[normalizeConversationKey(raw.conversationId)] = {
+          eventId: raw.eventId,
+          conversationId: raw.conversationId,
+          transcriptPath: raw.transcriptPath,
+          lastUserInput: raw.lastUserInput,
+          modelName: raw.modelName,
+          cwd: raw.cwd,
+          timestamp: raw.timestamp
+        };
+      }
+
+      let triggerChanged = false;
+      for (const key of targetKeys) {
+        if (key in map) {
+          delete map[key];
+          removed.add(key);
+          triggerChanged = true;
+        }
+      }
+
+      const topKey = normalizeConversationKey(raw.conversationId);
+      const topRemoved = targetKeys.has(topKey);
+      if (topRemoved && raw.eventId) {
+        removed.add(topKey);
+        triggerChanged = true;
+      }
+
+      if (triggerChanged) {
+        const remaining = Object.values(map).sort((a, b) =>
+          (b.timestamp || '').localeCompare(a.timestamp || '')
+        );
+        if (remaining.length === 0) {
+          try {
+            unlinkSync(this.paths.triggerPath);
+          } catch {
+            // Ignore ENOENT
+          }
+        } else {
+          const newest = remaining[0];
+          writeJsonAtomic(
+            this.paths.triggerPath,
+            {
+              ...newest,
+              byConversation: map
+            },
+            false
+          );
+        }
+      }
+    }
+
+    return Array.from(removed);
   }
 }

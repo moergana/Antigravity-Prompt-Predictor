@@ -52,14 +52,15 @@
 2. **`@` 指定工作区文件 & `/` 调用 Skill 与内置命令**
    - 输入 **`@`**（或点击底部 `@` 按钮）实时模糊检索当前会话工作区的文件与目录（自动忽略 `node_modules`、`.git`、`dist` 等干扰目录），选中后插入可整体删除的 `@文件名` 彩色胶囊，发送时自动转为 Antigravity 识别的 `@[完整路径]` 格式。
    - 输入 **`/`**（或点击底部 `/` 按钮）快速浏览并插入已安装的 **Antigravity Skills**（工作区 `.agents/skills`、全局 Skills、已安装插件 Skills、内置 Skills）以及客户端内置快捷命令（如 `/plan`、`/compact`、`/swarm` 等，对需原生输入框拦截的命令自动标注「需复制」提示）。
-3. **多会话并发隔离、真实会话名称与悬浮详情卡**
-   - 按 `conversationId` 独立维护最近 12 个并发会话的触发队列、在途取消控制、预测结果与未发送草稿。
-   - 多会话切换栏自动读取 Antigravity 本机真实会话名称（优先解析 `~/.gemini/antigravity/annotations/<id>.pbtxt` 与 `conversation_summaries.db`）；鼠标悬浮或键盘聚焦在会话按钮上时，平滑弹出详情信息卡，展示**完整会话名称、当前状态、最近对话开头节选以及工作区目录**。
+3. **多会话并发隔离、焦点自动跟随与下拉会话管理**
+   - 按 `conversationId` 独立维护最多 **50** 个并发会话的触发队列、在途取消控制、预测结果与未发送草稿，并升级为紧凑的**可搜索下拉会话列表**（超过 5 个会话自动启用筛选框）。
+   - 解析 `annotations/<id>.pbtxt` 的 `last_user_view_time` 在切换 Antigravity 对话时**自动跟随**（主动解除旧的手动固定），同时展示真实会话名称、最近对话节选与工作区目录。
+   - 顶栏与下拉列表行内均支持**一键物理删除**指定会话候选（`delete_session_predictions`）；会话在 Antigravity 中删除后自动回收，且运行期候选文件存放在 `<pluginRoot>/.runtime/` 下，**卸载插件时自动彻底清除**。
 4. **细腻动效与 Antigravity 宿主深浅色原生融合**
    - 采用轻盈的画布 + 悬浮卡片层级，通过 MCP Apps 宿主 CSS 变量（`--color-*`）、`data-theme`、`color-scheme` 与 `light-dark()` 回退机制无缝适配浅色、深色及自定义主题。
    - 内置候选卡片交错入场、斜扫流光骨架屏、草稿接收光晕反馈、顶层展开/收起浮层、滑动胶囊分段控件与阻尼开关，并完整尊重系统「减弱动态效果（`prefers-reduced-motion`）」偏好。
 5. **4 种模型调用方式热切换（无需重启）**
-   - **订阅账号模型（`agy` CLI 常驻流式工作进程，默认）**：在独立临时工作目录维护预热的 `agy --input-format stream-json --output-format stream-json --disable-slash-commands` 常驻子进程（含 12 轮 / 空闲 15 分钟自动回收、优雅 EOF 与进程树清理及单次调用兜底），将热预测耗时从 ~20s 降至 ~4s 且不污染主对话。动态选用 `agy models` 首位（不写死任何模型名），并内置两级 CLI 安装/登录预检。
+   - **订阅账号模型（`agy` CLI，默认）**：在独立临时目录按需懒启动 `agy --input-format stream-json --output-format stream-json --disable-slash-commands` 流式工作进程（内置被动防递归守卫、12 轮 / 空闲 3 分钟自动树杀回收、残留临时目录清扫及单次调用兜底），空闲稳态仅保留单个 ~35–60 MB 的 MCP 服务进程且零残留 CLI 进程，不污染主对话。动态选用 `agy models` 首位（不写死任何模型名），并内置两级 CLI 安装/登录预检。
    - **主对话生成 → 侧边栏草稿箱**：零外部依赖（免装 CLI、免配 API Key），由当前主 Agent 通过 `publish_suggestions` 将候选建议推送到右侧边栏草稿面板。
    - **主对话生成 → 原生选择卡片**：零外部依赖，直接在主对话弹出 Antigravity 原生 `ask_question` 交互选择卡片（App / CLI / IDE 全端通用）。
    - **自定义外部 API**：支持 Google Gemini 原生 REST API、OpenAI 兼容接口（OpenAI / DeepSeek / OpenRouter / 本地 Ollama & LM Studio 等）及 Anthropic Messages API；内置 5 家常用预设、API Key 脱敏与 `0600` 权限保存，支持连通性测试。
@@ -83,13 +84,13 @@
    - **Windows（PowerShell）**：
      ```powershell
      New-Item -ItemType Directory -Force "$env:USERPROFILE\.gemini\config\plugins" | Out-Null
-     Expand-Archive -Path .\prompt-predictor-v0.2.0.zip -DestinationPath "$env:USERPROFILE\.gemini\config\plugins" -Force
+     Expand-Archive -Path .\prompt-predictor-v0.2.1.zip -DestinationPath "$env:USERPROFILE\.gemini\config\plugins" -Force
      ```
      *(也可以直接手动解压压缩包，将里面的 `prompt-predictor` 文件夹复制到 `%USERPROFILE%\.gemini\config\plugins\`。)*
    - **macOS / Linux**：
      ```bash
      mkdir -p ~/.gemini/config/plugins
-     unzip -o prompt-predictor-v0.2.0.zip -d ~/.gemini/config/plugins/
+     unzip -o prompt-predictor-v0.2.1.zip -d ~/.gemini/config/plugins/
      ```
 3. 打开 Antigravity 即可自动识别插件（若从旧版本覆盖升级，请在 **Plugins → Installed → Prompt Predictor → MCP → ⋮ → Restart** 重启一次 MCP 服务，或重启 Antigravity）。
 

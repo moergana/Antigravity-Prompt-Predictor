@@ -76,6 +76,7 @@ const INITIAL_STATE: PanelStatePayload = {
   },
   hasTranscriptContext: false,
   activeConversationId: undefined,
+  hostFocusedConversationId: undefined,
   sessions: []
 };
 
@@ -94,6 +95,7 @@ export function useMcpApp() {
   let pollTimer: number | null = null;
   let toastTimer: number | null = null;
   let pollInFlight = false;
+  let lastObservedHostFocusId = '';
   const appliedHostVarKeys = new Set<string>();
 
   function showToast(msg: string, durationMs = 2400) {
@@ -131,6 +133,24 @@ export function useMcpApp() {
     }
     if ('activeConversationId' in data) {
       state.activeConversationId = data.activeConversationId;
+    }
+    if ('hostFocusedConversationId' in data) {
+      const nextHostFocus =
+        typeof data.hostFocusedConversationId === 'string' ? data.hostFocusedConversationId : '';
+      const hostSwitched = Boolean(
+        nextHostFocus && lastObservedHostFocusId && nextHostFocus !== lastObservedHostFocusId
+      );
+      if (nextHostFocus) {
+        lastObservedHostFocusId = nextHostFocus;
+      }
+      state.hostFocusedConversationId = data.hostFocusedConversationId;
+      if (hostSwitched && pinnedConversationId.value && pinnedConversationId.value !== nextHostFocus) {
+        // Release stale manual dropdown pin when the user switches conversations in Antigravity
+        pinnedConversationId.value = '';
+        queueMicrotask(() => {
+          void refreshState();
+        });
+      }
     }
     if (Array.isArray(data.sessions)) {
       if (JSON.stringify(state.sessions) !== JSON.stringify(data.sessions)) {
@@ -226,23 +246,42 @@ export function useMcpApp() {
     }
   }
 
+  function isDocumentHidden(): boolean {
+    return typeof document !== 'undefined' && document.visibilityState === 'hidden';
+  }
+
   function schedulePoll() {
     if (pollTimer !== null) {
       window.clearTimeout(pollTimer);
       pollTimer = null;
     }
-    if (pollingPaused.value) {
+    if (pollingPaused.value || isDocumentHidden()) {
       return;
     }
     const anyGenerating =
       state.prediction.status === 'generating' ||
       state.sessions.some((s) => s.status === 'generating');
-    const interval = anyGenerating ? 750 : 1800;
+    const interval = anyGenerating ? 750 : 2200;
     pollTimer = window.setTimeout(async () => {
-      if (pollingPaused.value) return;
+      if (pollingPaused.value || isDocumentHidden()) return;
       await refreshState();
       schedulePoll();
     }, interval);
+  }
+
+  function onVisibilityChange() {
+    if (isDocumentHidden()) {
+      if (pollTimer !== null) {
+        window.clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+      return;
+    }
+    if (connected.value && !pollingPaused.value) {
+      void refreshState().finally(() => {
+        schedulePoll();
+      });
+    }
   }
 
   function setPollingPaused(paused: boolean) {
@@ -328,11 +367,38 @@ export function useMcpApp() {
     }
   }
 
+  async function deleteSession(conversationId: string, title?: string): Promise<boolean> {
+    const trimmed = conversationId.trim();
+    if (!trimmed || !connected.value) return false;
+    busy.value = true;
+    try {
+      if (pinnedConversationId.value === trimmed) {
+        pinnedConversationId.value = '';
+      }
+      const payload = await callTool<PanelStatePayload>('delete_session_predictions', {
+        conversationId: trimmed
+      });
+      if (payload) {
+        applyPayload(payload);
+      }
+      showToast(
+        title ? `已从磁盘删除「${title}」的候选提示词` : '已从磁盘删除该会话的候选提示词'
+      );
+      return true;
+    } catch (error) {
+      showToast(`删除失败：${error instanceof Error ? error.message : String(error)}`, 3600);
+      return false;
+    } finally {
+      busy.value = false;
+    }
+  }
+
   async function triggerPrediction(): Promise<void> {
     busy.value = true;
     state.prediction.status = 'generating';
     try {
-      const targetConvId = pinnedConversationId.value || state.activeConversationId;
+      const targetConvId =
+        pinnedConversationId.value || state.activeConversationId || state.hostFocusedConversationId;
       const args = targetConvId ? { conversationId: targetConvId } : {};
       const payload = await callTool<PanelStatePayload>('trigger_prediction', args);
       if (payload) {
@@ -435,7 +501,8 @@ export function useMcpApp() {
   }
 
   onMounted(async () => {
-    app = new App({ name: 'Prompt Predictor', version: '0.2.0' }, {});
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    app = new App({ name: 'Prompt Predictor', version: '0.2.1' }, {});
 
     app.ontoolresult = (result) => {
       if (result.structuredContent) {
@@ -469,6 +536,7 @@ export function useMcpApp() {
   });
 
   onBeforeUnmount(() => {
+    document.removeEventListener('visibilitychange', onVisibilityChange);
     if (pollTimer !== null) window.clearTimeout(pollTimer);
     if (toastTimer !== null) window.clearTimeout(toastTimer);
   });
@@ -486,6 +554,7 @@ export function useMcpApp() {
     showToast,
     setPollingPaused,
     selectSession,
+    deleteSession,
     refreshState,
     saveConfig,
     checkAgyStatus,

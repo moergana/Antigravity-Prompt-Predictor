@@ -12,14 +12,24 @@ import {
 import {
   checkAgyEnvironment,
   disposeAgyWorker,
+  hasActiveAgyWorker,
   resolveSubscriptionModel,
-  warmupAgyWorker
+  sweepStaleAgyTempDirs
 } from '../providers/agy-cli-provider.js';
 import { runBackgroundPrediction, testActiveProvider } from '../providers/index.js';
 import {
   deriveRecentContentPreview,
+  detectLatestViewedAntigravityConversation,
+  isAntigravityConversationDeleted,
+  resolveAntigravityTranscriptPath,
   resolveConversationDisplayTitle
 } from '../shared/antigravity-meta.js';
+import {
+  cleanupDataDirsOnUninstall,
+  inferAppDataDirFromTranscriptPath,
+  type ResolveDataDirOptions
+} from '../shared/paths.js';
+import { isPidAlive, shouldRunMcpInPassiveMode } from '../shared/process-guard.js';
 import {
   normalizeConversationKey,
   PluginStore,
@@ -84,8 +94,13 @@ function formatSuggestionsPlainText(suggestions: PromptSuggestion[], header: str
   return `${header}\n\n${lines.join('\n\n')}`;
 }
 
+export interface PromptPredictorServiceOptions extends ResolveDataDirOptions {
+  antigravityRoot?: string;
+}
+
 export class PromptPredictorService {
   readonly store: PluginStore;
+  private readonly explicitAntigravityRoot?: string;
   private agyStatus: AgyEnvironmentStatus = {
     installed: false,
     authenticated: false,
@@ -95,11 +110,15 @@ export class PromptPredictorService {
   };
   private agyCheckInFlight: Promise<AgyEnvironmentStatus> | null = null;
   private handledEventIds = new Map<string, string>();
+  private lastTriggerFileSig = '';
+  private lastReconcileAt = 0;
   private activeAbortControllers = new Map<string, AbortController>();
   private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private sweepTimer: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(explicitDataDir?: string) {
-    this.store = new PluginStore(explicitDataDir);
+  constructor(explicitDataDir?: string, options?: PromptPredictorServiceOptions) {
+    this.explicitAntigravityRoot = options?.antigravityRoot?.trim() || undefined;
+    this.store = new PluginStore(explicitDataDir, options);
     for (const existing of this.store.readAllTriggers()) {
       if (existing.eventId) {
         this.handledEventIds.set(
@@ -108,29 +127,128 @@ export class PromptPredictorService {
         );
       }
     }
+    this.lastTriggerFileSig = this.store.getTriggerFileSignature();
+  }
+
+  private resolveScopedAntigravityRoot(): string | undefined {
+    if (this.explicitAntigravityRoot) {
+      return this.explicitAntigravityRoot;
+    }
+    const envOverride = process.env.PROMPT_PREDICTOR_ANTIGRAVITY_DIR?.trim();
+    if (envOverride) {
+      return resolve(envOverride);
+    }
+    if (/[/\\]plugin_data[/\\]prompt-predictor$/i.test(this.store.dataDir)) {
+      const candidate = resolve(this.store.dataDir, '..', '..');
+      if (existsSync(candidate)) {
+        return candidate;
+      }
+    }
+    const sessionStore = this.store.readSessionStore();
+    for (const session of Object.values(sessionStore.sessions)) {
+      const inferred = inferAppDataDirFromTranscriptPath(session.transcriptPath);
+      if (inferred && existsSync(inferred)) return inferred;
+    }
+    for (const trigger of this.store.readAllTriggers()) {
+      const inferred = inferAppDataDirFromTranscriptPath(trigger.transcriptPath);
+      if (inferred && existsSync(inferred)) return inferred;
+    }
+    return undefined;
+  }
+
+  reconcileDeletedConversations(force = false): string[] {
+    if (!force && Date.now() - this.lastReconcileAt < 2000) {
+      return [];
+    }
+    this.lastReconcileAt = Date.now();
+
+    const agyRoot = this.resolveScopedAntigravityRoot();
+    const sessionStore = this.store.readSessionStore();
+    const allTriggers = this.store.readAllTriggers();
+    const candidates = new Map<string, string | undefined>();
+
+    for (const session of Object.values(sessionStore.sessions)) {
+      candidates.set(session.conversationId, session.transcriptPath || session.prediction.transcriptPath);
+    }
+    for (const trigger of allTriggers) {
+      const convKey = normalizeConversationKey(trigger.conversationId);
+      if (!candidates.has(convKey) || !candidates.get(convKey)) {
+        candidates.set(convKey, trigger.transcriptPath);
+      }
+    }
+
+    const deletedIds: string[] = [];
+    for (const [conversationId, transcriptPath] of candidates.entries()) {
+      if (
+        isAntigravityConversationDeleted({
+          conversationId,
+          transcriptPath,
+          antigravityRoot: agyRoot
+        })
+      ) {
+        deletedIds.push(conversationId);
+      }
+    }
+
+    if (deletedIds.length === 0) {
+      return [];
+    }
+
+    for (const id of deletedIds) {
+      this.activeAbortControllers.get(id)?.abort();
+      this.activeAbortControllers.delete(id);
+      this.handledEventIds.delete(id);
+    }
+    const removed = this.store.deleteConversations(deletedIds);
+    this.lastTriggerFileSig = this.store.getTriggerFileSignature();
+    return removed;
+  }
+
+  deleteSessionPredictions(conversationId: string): PanelStatePayload {
+    const key = normalizeConversationKey(conversationId);
+    this.activeAbortControllers.get(key)?.abort();
+    this.activeAbortControllers.delete(key);
+    this.handledEventIds.delete(key);
+    this.store.deleteConversations([key]);
+    this.lastTriggerFileSig = this.store.getTriggerFileSignature();
+    return this.getPanelState();
   }
 
   start(): void {
-    // Perform initial non-blocking two-stage agy check on startup
-    void this.refreshAgyStatus();
+    // Perform initial non-blocking two-stage agy check on startup only when subscription mode is active
+    // (without spawning a warm worker). Other modes stay zero-subprocess until the panel requests a check.
+    if (this.store.readConfig().mode === 'subscription') {
+      void this.refreshAgyStatus();
+    }
 
     // Poll trigger file written by the non-blocking Stop hook (works reliably with atomic renames on Windows)
     this.pollTimer = setInterval(() => {
       this.checkForNewTurnTrigger();
-    }, 450);
+    }, 600);
     this.pollTimer.unref?.();
+
+    // Sweep stale temp worker directories left behind by crashed or terminated runs
+    this.sweepTimer = setTimeout(() => {
+      this.sweepTimer = null;
+      sweepStaleAgyTempDirs();
+    }, 1500);
+    this.sweepTimer.unref?.();
   }
 
-  stop(): void {
+  stop(forceImmediate = true): void {
     if (this.pollTimer) {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
+    }
+    if (this.sweepTimer) {
+      clearTimeout(this.sweepTimer);
+      this.sweepTimer = null;
     }
     for (const controller of this.activeAbortControllers.values()) {
       controller.abort();
     }
     this.activeAbortControllers.clear();
-    disposeAgyWorker();
+    disposeAgyWorker(forceImmediate);
   }
 
   async refreshAgyStatus(): Promise<AgyEnvironmentStatus> {
@@ -141,16 +259,12 @@ export class PromptPredictorService {
       .then((status) => {
         this.agyStatus = status;
         if (status.models.length > 0) {
-          let currentConfig = this.store.readConfig();
+          const currentConfig = this.store.readConfig();
           const resolved = resolveSubscriptionModel(currentConfig.subscription.model, status.models);
           if (resolved.autoSelected && resolved.model) {
-            currentConfig = this.store.updateConfig({
+            this.store.updateConfig({
               subscription: { model: resolved.model }
             });
-          }
-          if (currentConfig.mode === 'subscription' && resolved.model) {
-            // Non-blocking pre-warm so the first prediction turn runs with ~0ms cold start
-            void warmupAgyWorker(resolved.model);
           }
         }
         return status;
@@ -162,6 +276,9 @@ export class PromptPredictorService {
   }
 
   getPanelState(requestedConversationId?: string): PanelStatePayload {
+    this.reconcileDeletedConversations();
+
+    const agyRoot = this.resolveScopedAntigravityRoot();
     const config = this.store.readConfig();
     const sessionStore = this.store.readSessionStore();
     const allTriggers = this.store.readAllTriggers();
@@ -170,11 +287,14 @@ export class PromptPredictorService {
       triggersByConv.set(normalizeConversationKey(t.conversationId), t);
     }
 
-    // Merge recorded sessions with any newly triggered conversations that have not predicted yet
+    // Populate dropdown strictly from persisted prediction records in predictions.json
     const summaryMap = new Map<string, ConversationSessionSummary>();
     for (const session of Object.values(sessionStore.sessions)) {
       const trigger = triggersByConv.get(session.conversationId);
-      const transcriptPath = trigger?.transcriptPath || session.transcriptPath;
+      const transcriptPath =
+        trigger?.transcriptPath ||
+        session.transcriptPath ||
+        resolveAntigravityTranscriptPath(session.conversationId, { antigravityRoot: agyRoot });
       const cwd = session.cwd || trigger?.cwd;
       const recentContent = deriveRecentContentPreview(
         trigger?.lastUserInput || session.lastUserInput || session.prediction.lastUserInput
@@ -183,7 +303,8 @@ export class PromptPredictorService {
         conversationId: session.conversationId,
         title: resolveConversationDisplayTitle({
           conversationId: session.conversationId,
-          cwd
+          cwd,
+          antigravityRoot: agyRoot
         }),
         ...(recentContent ? { recentContent } : {}),
         status: session.prediction.status,
@@ -194,36 +315,53 @@ export class PromptPredictorService {
       });
     }
 
-    for (const [convKey, trigger] of triggersByConv.entries()) {
-      if (!summaryMap.has(convKey)) {
-        const recentContent = deriveRecentContentPreview(trigger.lastUserInput);
-        summaryMap.set(convKey, {
-          conversationId: convKey,
-          title: resolveConversationDisplayTitle({
-            conversationId: convKey,
-            cwd: trigger.cwd
-          }),
-          ...(recentContent ? { recentContent } : {}),
-          status: 'idle',
-          suggestionCount: 0,
-          updatedAt: trigger.timestamp || '',
-          cwd: trigger.cwd,
-          hasTranscriptContext: Boolean(trigger.transcriptPath && existsSync(trigger.transcriptPath))
-        });
-      }
-    }
-
     const sessions = Array.from(summaryMap.values()).sort((a, b) =>
       (b.updatedAt || '').localeCompare(a.updatedAt || '')
     );
 
+    let hostFocusedConversationId: string | undefined;
+    if (agyRoot) {
+      const latestViewed = detectLatestViewedAntigravityConversation({ antigravityRoot: agyRoot });
+      let latestActivity: { conversationId: string; timeMs: number } | undefined;
+      for (const trigger of allTriggers) {
+        const key = normalizeConversationKey(trigger.conversationId);
+        if (key === 'default') continue;
+        const ms = Date.parse(trigger.timestamp || '');
+        if (!Number.isFinite(ms)) continue;
+        if (!latestActivity || ms > latestActivity.timeMs) {
+          latestActivity = { conversationId: key, timeMs: ms };
+        }
+      }
+      for (const session of Object.values(sessionStore.sessions)) {
+        if (session.conversationId === 'default') continue;
+        const ms = Date.parse(session.updatedAt || '');
+        if (!Number.isFinite(ms)) continue;
+        if (!latestActivity || ms > latestActivity.timeMs) {
+          latestActivity = { conversationId: session.conversationId, timeMs: ms };
+        }
+      }
+
+      if (latestViewed && latestActivity) {
+        hostFocusedConversationId =
+          latestActivity.timeMs > latestViewed.viewTimeMs
+            ? latestActivity.conversationId
+            : latestViewed.conversationId;
+      } else {
+        hostFocusedConversationId = latestViewed?.conversationId ?? latestActivity?.conversationId;
+      }
+    }
+
     const requestedKey = requestedConversationId?.trim();
     const activeConversationId =
-      (requestedKey && summaryMap.has(requestedKey) ? requestedKey : undefined) ||
-      (sessionStore.activeConversationId && summaryMap.has(sessionStore.activeConversationId)
-        ? sessionStore.activeConversationId
-        : undefined) ||
-      sessions[0]?.conversationId;
+      requestedKey && summaryMap.has(requestedKey)
+        ? requestedKey
+        : hostFocusedConversationId
+          ? summaryMap.has(hostFocusedConversationId)
+            ? hostFocusedConversationId
+            : undefined
+          : (sessionStore.activeConversationId && summaryMap.has(sessionStore.activeConversationId)
+              ? sessionStore.activeConversationId
+              : undefined) || sessions[0]?.conversationId;
 
     const prediction = activeConversationId
       ? sessionStore.sessions[activeConversationId]?.prediction ?? {
@@ -231,14 +369,20 @@ export class PromptPredictorService {
           conversationId: activeConversationId === 'default' ? undefined : activeConversationId,
           suggestions: []
         }
-      : this.store.readPredictionState();
+      : {
+          status: 'idle' as const,
+          ...(hostFocusedConversationId ? { conversationId: hostFocusedConversationId } : {}),
+          suggestions: []
+        };
 
-    const activeTrigger = activeConversationId
-      ? triggersByConv.get(activeConversationId)
-      : this.store.readLatestTrigger();
+    const contextConvId = activeConversationId ?? hostFocusedConversationId;
     const activeTranscript =
-      activeTrigger?.transcriptPath ||
-      (activeConversationId ? sessionStore.sessions[activeConversationId]?.transcriptPath : undefined);
+      (contextConvId
+        ? triggersByConv.get(contextConvId)?.transcriptPath ||
+          sessionStore.sessions[contextConvId]?.transcriptPath ||
+          resolveAntigravityTranscriptPath(contextConvId, { antigravityRoot: agyRoot })
+        : undefined) ||
+      (!hostFocusedConversationId ? this.store.readLatestTrigger()?.transcriptPath : undefined);
     const hasTranscriptContext = Boolean(activeTranscript && existsSync(activeTranscript));
 
     return {
@@ -247,6 +391,7 @@ export class PromptPredictorService {
       agyStatus: this.agyStatus,
       hasTranscriptContext,
       activeConversationId,
+      ...(hostFocusedConversationId ? { hostFocusedConversationId } : {}),
       sessions
     };
   }
@@ -327,8 +472,9 @@ export class PromptPredictorService {
   }
 
   updateConfig(patch: ConfigUpdatePatch): PanelStatePayload {
+    const prevSubModel = this.store.readConfig().subscription.model;
     let updated = this.store.updateConfig(patch);
-    if (updated.mode === 'subscription') {
+    if (updated.mode === 'subscription' && updated.autoTrigger) {
       if (!this.agyStatus.checkedAt) {
         void this.refreshAgyStatus();
       } else if (this.agyStatus.models.length > 0) {
@@ -336,56 +482,76 @@ export class PromptPredictorService {
         if (resolved.autoSelected && resolved.model) {
           updated = this.store.updateConfig({ subscription: { model: resolved.model } });
         }
-        if (resolved.model) {
-          // Pre-warm or switch warm worker immediately when user changes subscription model
-          void warmupAgyWorker(resolved.model);
-        }
       }
-    } else {
-      // Free background agy worker process when switching away from Mode 2
-      disposeAgyWorker();
+      // Dispose any running worker if the selected model changed so the next turn starts lazily with it
+      if (hasActiveAgyWorker() && updated.subscription.model !== prevSubModel) {
+        disposeAgyWorker(true);
+      }
+    } else if (updated.mode !== 'subscription' || !updated.autoTrigger) {
+      // Free background agy worker process immediately when switching away or disabling auto-trigger
+      disposeAgyWorker(true);
     }
     return this.getPanelState();
   }
 
   private checkForNewTurnTrigger(): void {
+    const sig = this.store.getTriggerFileSignature();
+    if (!sig || sig === this.lastTriggerFileSig) {
+      return;
+    }
+    this.lastTriggerFileSig = sig;
+
     const triggers = this.store.readAllTriggers();
     if (triggers.length === 0) return;
 
-    const config = this.store.readConfig();
+    const pending: TurnTriggerEvent[] = [];
     for (const trigger of triggers) {
       const convKey = normalizeConversationKey(trigger.conversationId);
       if (!trigger.eventId || this.handledEventIds.get(convKey) === trigger.eventId) {
         continue;
       }
       this.handledEventIds.set(convKey, trigger.eventId);
+      pending.push(trigger);
+    }
 
-      if (!config.autoTrigger) {
-        continue;
-      }
-      if (config.mode !== 'subscription' && config.mode !== 'custom_api') {
-        continue;
-      }
+    if (pending.length === 0) {
+      return;
+    }
 
+    const config = this.store.readConfig();
+    if (!config.autoTrigger) {
+      return;
+    }
+    if (config.mode !== 'subscription' && config.mode !== 'custom_api') {
+      return;
+    }
+
+    for (const trigger of pending) {
       void this.executeBackgroundPrediction(trigger);
     }
   }
 
   async triggerManualPrediction(requestedConversationId?: string): Promise<PanelStatePayload> {
     const requestedKey = requestedConversationId?.trim();
-    let trigger = requestedKey
-      ? this.store.readLatestTrigger(requestedKey)
+    const agyRoot = this.resolveScopedAntigravityRoot();
+    const targetConvId =
+      requestedKey || (agyRoot ? this.getPanelState().hostFocusedConversationId : undefined);
+    let trigger = targetConvId
+      ? this.store.readLatestTrigger(targetConvId)
       : this.store.readLatestTrigger();
 
-    if (!trigger && requestedKey) {
-      const session = this.store.readSessionStore().sessions[requestedKey];
-      if (session?.transcriptPath) {
+    if (!trigger && targetConvId) {
+      const session = this.store.readSessionStore().sessions[targetConvId];
+      const transcriptPath =
+        session?.transcriptPath ||
+        resolveAntigravityTranscriptPath(targetConvId, { antigravityRoot: agyRoot });
+      if (transcriptPath && existsSync(transcriptPath)) {
         trigger = {
           eventId: `manual-${Date.now()}`,
-          conversationId: session.conversationId,
-          transcriptPath: session.transcriptPath,
-          lastUserInput: session.lastUserInput ?? '',
-          cwd: session.cwd,
+          conversationId: session?.conversationId ?? targetConvId,
+          transcriptPath,
+          lastUserInput: session?.lastUserInput ?? '',
+          cwd: session?.cwd,
           timestamp: new Date().toISOString()
         };
       }
@@ -565,7 +731,7 @@ export function createMcpServer(service: PromptPredictorService): Server {
   const server = new Server(
     {
       name: 'prompt-predictor',
-      version: '0.2.0'
+      version: '0.2.1'
     },
     {
       capabilities: {
@@ -812,6 +978,24 @@ export function createMcpServer(service: PromptPredictorService): Server {
             visibility: ['app']
           }
         }
+      },
+      {
+        name: 'delete_session_predictions',
+        title: 'Delete Session Predictions',
+        description:
+          'Physically deletes persisted prompt predictions and turn trigger state for a specific conversationId from disk.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            conversationId: { type: 'string' }
+          },
+          required: ['conversationId']
+        },
+        _meta: {
+          ui: {
+            visibility: ['app']
+          }
+        }
       }
     ]
   }));
@@ -939,6 +1123,24 @@ export function createMcpServer(service: PromptPredictorService): Server {
         };
       }
 
+      case 'delete_session_predictions': {
+        const conversationId =
+          typeof args.conversationId === 'string' ? args.conversationId.trim() : '';
+        if (!conversationId) {
+          throw new Error('conversationId is required.');
+        }
+        const payload = service.deleteSessionPredictions(conversationId);
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `已删除会话 ${conversationId} 的候选提示词。`
+            }
+          ],
+          structuredContent: payload as unknown as Record<string, unknown>
+        };
+      }
+
       default:
         throw new Error(`Unknown tool: ${name}`);
     }
@@ -947,23 +1149,95 @@ export function createMcpServer(service: PromptPredictorService): Server {
   return server;
 }
 
+/**
+ * Zero-tool, zero-timer passive MCP server used when spawned inside headless
+ * `agy` CLI sessions or recursive predictor workers so no child processes ever fork.
+ */
+export function createPassiveMcpServer(): Server {
+  const server = new Server(
+    {
+      name: 'prompt-predictor',
+      version: '0.2.1'
+    },
+    {
+      capabilities: {
+        tools: {},
+        resources: {}
+      }
+    }
+  );
+
+  server.setRequestHandler(ListResourcesRequestSchema, async () => ({ resources: [] }));
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [] }));
+  server.setRequestHandler(CallToolRequestSchema, async () => ({
+    isError: true,
+    content: [
+      {
+        type: 'text',
+        text: 'Prompt Predictor is disabled inside headless/internal CLI worker sessions.'
+      }
+    ]
+  }));
+
+  return server;
+}
+
 async function main(): Promise<void> {
-  const dataDir = parseDataDirArg(process.argv.slice(2));
-  const service = new PromptPredictorService(dataDir);
-  service.start();
+  const initialParentPid = process.ppid;
+  const passive = await shouldRunMcpInPassiveMode(process.env, initialParentPid);
 
-  const server = createMcpServer(service);
+  let service: PromptPredictorService | null = null;
+  let server: Server;
+
+  if (passive) {
+    server = createPassiveMcpServer();
+  } else {
+    const dataDir = parseDataDirArg(process.argv.slice(2));
+    service = new PromptPredictorService(dataDir, { persistPointer: true });
+    service.start();
+    server = createMcpServer(service);
+  }
+
   const transport = new StdioServerTransport();
-  await server.connect(transport);
+  let shuttingDown = false;
+  let parentWatchTimer: ReturnType<typeof setInterval> | null = null;
 
-  process.on('SIGINT', () => {
-    service.stop();
+  const shutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    if (parentWatchTimer) {
+      clearInterval(parentWatchTimer);
+      parentWatchTimer = null;
+    }
+    service?.stop(true);
+    if (service) {
+      cleanupDataDirsOnUninstall(service.store.pathsInfo);
+    }
+    void server.close().catch(() => {});
     process.exit(0);
+  };
+
+  transport.onclose = shutdown;
+  process.stdin.on('end', shutdown);
+  process.stdin.on('close', shutdown);
+  process.stdin.on('error', shutdown);
+  process.stdout.on('error', (err: NodeJS.ErrnoException) => {
+    if (err?.code === 'EPIPE' || err?.code === 'ERR_STREAM_DESTROYED') {
+      shutdown();
+    }
   });
-  process.on('SIGTERM', () => {
-    service.stop();
-    process.exit(0);
-  });
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+
+  parentWatchTimer = setInterval(() => {
+    if (initialParentPid > 1 && !isPidAlive(initialParentPid)) {
+      shutdown();
+    }
+  }, 10_000);
+  parentWatchTimer.unref?.();
+
+  await server.connect(transport);
+  process.stdin.resume();
 }
 
 const isDirectExecution =

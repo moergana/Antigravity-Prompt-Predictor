@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { inferDataDirFromTranscriptPath } from '../shared/paths.js';
 import { PluginStore } from '../shared/store.js';
 import { hasLatestTurnCalledTool } from '../shared/transcript.js';
 import type { OutputLanguage, PluginConfig } from '../shared/types.js';
@@ -141,7 +142,13 @@ function main(): void {
   }
 
   try {
-    const store = new PluginStore();
+    const hasExplicitEnvDir = Boolean(
+      process.env.PROMPT_PREDICTOR_DATA_DIR?.trim() || process.env.PLUGIN_DATA?.trim()
+    );
+    const inferredDir = hasExplicitEnvDir
+      ? undefined
+      : inferDataDirFromTranscriptPath(input.transcriptPath);
+    const store = new PluginStore(inferredDir);
     const output = handleStopHookEvent(input, store);
     process.stdout.write(`${JSON.stringify(output)}\n`);
   } catch {

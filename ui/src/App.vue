@@ -77,14 +77,17 @@
         </div>
       </header>
 
-      <!-- Compact multi-session switcher strip (only shown when 2+ conversations exist) -->
+      <!-- Compact dropdown session selector (shown whenever at least 1 saved session exists) -->
       <Transition name="pp-collapse">
         <SessionBar
-          v-if="!showSettings && state.sessions.length > 1"
+          v-if="!showSettings && state.sessions.length > 0"
           :sessions="state.sessions"
           :active-conversation-id="state.activeConversationId"
+          :host-focused-conversation-id="state.hostFocusedConversationId"
           :show-follow-latest="showFollowLatestBtn"
+          :busy="busy"
           @select="handleSelectSession"
+          @delete="handleDeleteSession"
         />
       </Transition>
     </div>
@@ -168,7 +171,11 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
-import type { PredictorMode, PromptSuggestion } from '../../src/shared/types.js';
+import type {
+  ConversationSessionSummary,
+  PredictorMode,
+  PromptSuggestion
+} from '../../src/shared/types.js';
 import AgyBanner from './components/AgyBanner.vue';
 import AppIcon from './components/AppIcon.vue';
 import DraftEditor from './components/DraftEditor.vue';
@@ -188,6 +195,7 @@ const {
   showToast,
   setPollingPaused,
   selectSession,
+  deleteSession,
   saveConfig,
   checkAgyStatus,
   triggerPrediction,
@@ -218,8 +226,8 @@ watch(
     if (prevId && prevId !== nextId) {
       draftsBySession[prevId] = draftText.value;
     }
-    if (nextId && nextId !== prevId) {
-      draftText.value = draftsBySession[nextId] ?? '';
+    if (nextId !== prevId) {
+      draftText.value = nextId ? (draftsBySession[nextId] ?? '') : '';
       selectedSuggestionId.value = '';
     }
   }
@@ -232,15 +240,26 @@ watch(draftText, (val) => {
   }
 });
 
-const showFollowLatestBtn = computed(
-  () =>
-    Boolean(pinnedConversationId.value) &&
-    state.sessions.length > 1 &&
-    state.sessions[0]?.conversationId !== pinnedConversationId.value
-);
+const showFollowLatestBtn = computed(() => {
+  if (!pinnedConversationId.value) return false;
+  const targetHost = state.hostFocusedConversationId || state.sessions[0]?.conversationId;
+  return Boolean(targetHost && targetHost !== pinnedConversationId.value);
+});
 
 async function handleSelectSession(conversationId: string) {
   await selectSession(conversationId);
+}
+
+async function handleDeleteSession(session: ConversationSessionSummary) {
+  const wasActive = state.activeConversationId === session.conversationId;
+  const ok = await deleteSession(session.conversationId, session.title);
+  if (ok) {
+    delete draftsBySession[session.conversationId];
+    if (wasActive) {
+      draftText.value = '';
+      selectedSuggestionId.value = '';
+    }
+  }
 }
 
 const canManualTrigger = computed(

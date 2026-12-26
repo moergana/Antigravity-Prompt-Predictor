@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "prompt-predictor",
   "displayName": "Prompt Predictor",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Predicts context-aware next prompts into an editable review side panel, supporting built-in main agent, Antigravity subscription models (via agy CLI), and custom Gemini/OpenAI-compatible/Anthropic APIs.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

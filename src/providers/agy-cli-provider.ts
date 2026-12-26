@@ -1,7 +1,8 @@
-import { execFile, spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { execFile, spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { INTERNAL_RECURSION_ENV } from '../shared/process-guard.js';
 import type {
   AgyEnvironmentStatus,
   ConversationMessage,
@@ -16,29 +17,50 @@ import {
   PREDICTION_JSON_SCHEMA
 } from './prompt-template.js';
 
-export const INTERNAL_RECURSION_ENV = 'AGY_PROMPT_PREDICTOR_INTERNAL';
+export { INTERNAL_RECURSION_ENV } from '../shared/process-guard.js';
 
 const MAX_TURNS_PER_WORKER = 12;
-const WORKER_IDLE_TIMEOUT_MS = 15 * 60 * 1000;
+const WORKER_IDLE_TIMEOUT_MS = 3 * 60 * 1000;
 const WORKER_INIT_TIMEOUT_MS = 20_000;
-const WORKER_GRACEFUL_SHUTDOWN_MS = 2_500;
+const WORKER_GRACEFUL_SHUTDOWN_MS = 800;
+const TEMP_DIR_PREFIXES = ['agy-pp-worker-', 'agy-pp-oneshot-'];
 
-function terminateProcessTree(child: ChildProcess): void {
-  const pid = child.pid;
-  if (child.exitCode !== null) return;
-  if (process.platform === 'win32' && typeof pid === 'number' && pid > 0) {
-    // Use taskkill /T /F so any embedded language server child spawned by agy.exe is also terminated
-    try {
-      const killer = spawn('taskkill.exe', ['/PID', String(pid), '/T', '/F'], {
-        windowsHide: true,
-        stdio: 'ignore'
-      });
-      killer.unref?.();
-      return;
-    } catch {
-      // Fall back to Node child.kill()
-    }
+const activeChildProcesses = new Set<ChildProcess>();
+const activeTempDirs = new Set<string>();
+
+function removeTempDirSync(dir: string): void {
+  if (!dir) return;
+  activeTempDirs.delete(dir);
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 60 });
+  } catch {
+    // Best-effort cleanup; stale dirs are also swept on startup
   }
+}
+
+function terminateProcessTreeSync(child: ChildProcess): void {
+  const pid = child.pid;
+  if (typeof pid !== 'number' || pid <= 0) return;
+  if (process.platform === 'win32') {
+    if (child.exitCode === null) {
+      // Run taskkill /T /F synchronously before the parent exits so child trees cannot orphan
+      try {
+        spawnSync('taskkill.exe', ['/PID', String(pid), '/T', '/F'], {
+          windowsHide: true,
+          stdio: 'ignore',
+          timeout: 3_000
+        });
+      } catch {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // Ignore already-exited process
+        }
+      }
+    }
+    return;
+  }
+  if (child.exitCode !== null) return;
   try {
     child.kill('SIGKILL');
   } catch {
@@ -48,6 +70,79 @@ function terminateProcessTree(child: ChildProcess): void {
       // Ignore already-exited process
     }
   }
+}
+
+function terminateProcessTreeAsync(child: ChildProcess): Promise<void> {
+  const pid = child.pid;
+  if (typeof pid !== 'number' || pid <= 0 || child.exitCode !== null) {
+    return Promise.resolve();
+  }
+  if (process.platform === 'win32') {
+    return new Promise((resolve) => {
+      try {
+        execFile(
+          'taskkill.exe',
+          ['/PID', String(pid), '/T', '/F'],
+          { windowsHide: true, timeout: 3_000 },
+          () => resolve()
+        );
+      } catch {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // Ignore already-exited process
+        }
+        resolve();
+      }
+    });
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(fallbackTimer);
+      resolve();
+    };
+    const fallbackTimer = setTimeout(finish, 1_000);
+    fallbackTimer.unref?.();
+    child.once('exit', finish);
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      finish();
+    }
+  });
+}
+
+/**
+ * Sweeps orphaned `agy-pp-worker-*` / `agy-pp-oneshot-*` temp directories left
+ * behind by crashed or terminated runs while preserving any currently active dirs.
+ */
+export function sweepStaleAgyTempDirs(maxAgeMs = 30 * 60 * 1000): number {
+  let removed = 0;
+  let entries;
+  try {
+    entries = readdirSync(tmpdir(), { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  const now = Date.now();
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    if (!TEMP_DIR_PREFIXES.some((prefix) => entry.name.startsWith(prefix))) continue;
+    const fullPath = join(tmpdir(), entry.name);
+    if (activeTempDirs.has(fullPath)) continue;
+    try {
+      const stat = statSync(fullPath);
+      if (now - stat.mtimeMs < maxAgeMs) continue;
+      rmSync(fullPath, { recursive: true, force: true, maxRetries: 2, retryDelay: 40 });
+      removed += 1;
+    } catch {
+      // Ignore dirs still locked by another running process
+    }
+  }
+  return removed;
 }
 
 interface ExecResult {
@@ -85,33 +180,73 @@ function runCommand(
   signal?: AbortSignal,
   cwd?: string
 ): Promise<ExecResult> {
+  if (signal?.aborted) {
+    return Promise.resolve({ stdout: '', stderr: '', exitCode: 1, timedOut: false });
+  }
+
   return new Promise((resolve) => {
+    let timedOut = false;
+    let killPromise: Promise<void> | null = null;
+
+    const triggerTreeKill = () => {
+      if (!killPromise) {
+        killPromise = terminateProcessTreeAsync(child);
+      }
+      return killPromise;
+    };
+
     const child = execFile(
       executable,
       args,
       {
         cwd,
-        timeout: timeoutMs,
         maxBuffer: 4 * 1024 * 1024,
         windowsHide: true,
         env: {
           ...process.env,
           [INTERNAL_RECURSION_ENV]: '1'
-        },
-        signal
+        }
       },
       (error, stdout, stderr) => {
+        clearTimeout(timeoutTimer);
+        if (signal && onAbort) {
+          signal.removeEventListener('abort', onAbort);
+        }
+        activeChildProcesses.delete(child);
         const err = error as (NodeJS.ErrnoException & { killed?: boolean; code?: number | string }) | null;
-        const timedOut = Boolean(err?.killed && !signal?.aborted);
         const exitCode = typeof err?.code === 'number' ? err.code : error ? 1 : 0;
-        resolve({
-          stdout: stdout ?? '',
-          stderr: stderr ?? '',
-          exitCode,
-          timedOut
-        });
+        const finalize = () => {
+          resolve({
+            stdout: stdout ?? '',
+            stderr: stderr ?? '',
+            exitCode,
+            timedOut
+          });
+        };
+        if (killPromise) {
+          void killPromise.finally(finalize);
+        } else {
+          finalize();
+        }
       }
     );
+
+    activeChildProcesses.add(child);
+
+    const timeoutTimer = setTimeout(() => {
+      timedOut = true;
+      void triggerTreeKill();
+    }, timeoutMs);
+    timeoutTimer.unref?.();
+
+    const onAbort = signal
+      ? () => {
+          void triggerTreeKill();
+        }
+      : undefined;
+    if (signal && onAbort) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
 
     // Ensure child does not keep stdin open waiting for interactive input
     child.stdin?.end();
@@ -332,6 +467,7 @@ export class AgyStreamWorker {
     }
 
     this.tempCwd = mkdtempSync(join(tmpdir(), 'agy-pp-worker-'));
+    activeTempDirs.add(this.tempCwd);
     const child = spawn(
       this.executablePath,
       [
@@ -353,6 +489,7 @@ export class AgyStreamWorker {
       }
     );
     this.child = child;
+    activeChildProcesses.add(child);
     this.stdoutBuffer = '';
     this.stderrTail = '';
 
@@ -391,6 +528,7 @@ export class AgyStreamWorker {
     });
 
     child.on('exit', (code) => {
+      activeChildProcesses.delete(child);
       if (!this.disposed) {
         const detail = this.stderrTail.trim().slice(0, 260);
         const err = new Error(
@@ -628,45 +766,68 @@ export class AgyStreamWorker {
 
     const child = this.child;
     this.child = null;
-    if (child) {
+    const dir = this.tempCwd;
+    this.tempCwd = '';
+
+    if (forceImmediate) {
+      if (child && child.exitCode === null) {
+        terminateProcessTreeSync(child);
+        activeChildProcesses.delete(child);
+      }
       try {
-        child.stdin?.end();
+        child?.stdin?.end();
       } catch {
         // Ignore pipe close errors
       }
-      if (child.exitCode === null) {
-        if (forceImmediate) {
-          terminateProcessTree(child);
-        } else {
-          // Give agy CLI a brief window to shut down its embedded server gracefully on EOF,
-          // then tree-kill if it has not exited yet so zero orphan processes remain.
-          const killTimer = setTimeout(() => {
-            terminateProcessTree(child);
-          }, WORKER_GRACEFUL_SHUTDOWN_MS);
-          killTimer.unref?.();
-          child.once('exit', () => {
-            clearTimeout(killTimer);
-          });
-        }
+      if (dir) {
+        removeTempDirSync(dir);
       }
+      return;
     }
 
-    if (this.tempCwd) {
-      const dir = this.tempCwd;
-      this.tempCwd = '';
-      const cleanupDir = () => {
-        try {
-          rmSync(dir, { recursive: true, force: true });
-        } catch {
-          // Ignore best-effort cleanup failure
-        }
-      };
-      if (child && child.exitCode === null) {
-        child.once('exit', () => {
-          setTimeout(cleanupDir, 300).unref?.();
+    if (child && child.exitCode === null) {
+      if (process.platform === 'win32') {
+        // Terminate the full tree BEFORE closing stdin so taskkill /T can still walk children
+        void terminateProcessTreeAsync(child).finally(() => {
+          activeChildProcesses.delete(child);
+          try {
+            child.stdin?.end();
+          } catch {
+            // Ignore pipe close errors
+          }
+          if (dir) {
+            removeTempDirSync(dir);
+          }
         });
       } else {
-        cleanupDir();
+        try {
+          child.stdin?.end();
+        } catch {
+          // Ignore pipe close errors
+        }
+        const killTimer = setTimeout(() => {
+          void terminateProcessTreeAsync(child);
+        }, WORKER_GRACEFUL_SHUTDOWN_MS);
+        killTimer.unref?.();
+        child.once('exit', () => {
+          clearTimeout(killTimer);
+          activeChildProcesses.delete(child);
+          if (dir) {
+            removeTempDirSync(dir);
+          }
+        });
+      }
+    } else {
+      if (child) {
+        activeChildProcesses.delete(child);
+        try {
+          child.stdin?.end();
+        } catch {
+          // Ignore pipe close errors
+        }
+      }
+      if (dir) {
+        removeTempDirSync(dir);
       }
     }
   }
@@ -675,12 +836,31 @@ export class AgyStreamWorker {
 let activeWorker: AgyStreamWorker | null = null;
 let exitHookRegistered = false;
 
+function cleanupAllAgyResourcesSync(): void {
+  if (activeWorker) {
+    const worker = activeWorker;
+    activeWorker = null;
+    worker.dispose(undefined, true);
+  }
+  for (const child of Array.from(activeChildProcesses)) {
+    activeChildProcesses.delete(child);
+    terminateProcessTreeSync(child);
+  }
+  for (const dir of Array.from(activeTempDirs)) {
+    removeTempDirSync(dir);
+  }
+}
+
 function registerProcessExitCleanup(): void {
   if (exitHookRegistered) return;
   exitHookRegistered = true;
   process.once('exit', () => {
-    disposeAgyWorker(true);
+    cleanupAllAgyResourcesSync();
   });
+}
+
+export function hasActiveAgyWorker(): boolean {
+  return Boolean(activeWorker && activeWorker.isAlive);
 }
 
 function getOrCreateWorker(executablePath: string, modelId: string): AgyStreamWorker {
@@ -721,8 +901,12 @@ export async function warmupAgyWorker(modelId: string): Promise<void> {
  * Cleanly terminates the persistent `agy` worker (e.g. on server shutdown or mode change).
  */
 export function disposeAgyWorker(forceImmediate = false): void {
+  if (forceImmediate) {
+    cleanupAllAgyResourcesSync();
+    return;
+  }
   if (activeWorker) {
-    activeWorker.dispose(undefined, forceImmediate);
+    activeWorker.dispose(undefined, false);
     activeWorker = null;
   }
 }
@@ -735,6 +919,7 @@ async function runOneShotAgyCli(
   signal?: AbortSignal
 ): Promise<ReturnType<typeof parseSuggestionsFromText>> {
   const tempCwd = mkdtempSync(join(tmpdir(), 'agy-pp-oneshot-'));
+  activeTempDirs.add(tempCwd);
   try {
     const args = [
       '-p',
@@ -788,11 +973,7 @@ async function runOneShotAgyCli(
     }
     return [];
   } finally {
-    try {
-      rmSync(tempCwd, { recursive: true, force: true });
-    } catch {
-      // Ignore cleanup race on Windows
-    }
+    removeTempDirSync(tempCwd);
   }
 }
 
@@ -836,10 +1017,9 @@ export async function predictWithAgyCli(
     const responseText = await worker.runTurn(streamPrompt, config.subscription.timeoutMs, signal);
     suggestions = parseSuggestionsFromText(responseText, config.suggestionCount);
 
-    // If worker hit its turn cap and recycled itself cleanly, pre-warm a replacement silently
+    // If worker hit its turn cap and recycled itself cleanly, let the next prediction spawn lazily
     if (worker.needsRecycle && activeWorker === worker) {
       activeWorker = null;
-      void warmupAgyWorker(modelId);
     }
   } catch (err) {
     if (signal?.aborted) {

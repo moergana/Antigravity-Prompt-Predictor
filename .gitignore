@@ -17,3 +17,6 @@ Thumbs.db
 
 # Local development & handoff docs
 HANDOFF.md
+
+# Plugin-scoped ephemeral runtime predictions
+.runtime/

@@ -52,14 +52,15 @@ Context-aware **next-prompt prediction** for **Google Antigravity** — inspired
 2. **`@` Workspace File Mentions & `/` Skill / Command Autocomplete**
    - Type **`@`** (or click the `@` toolbar button) to fuzzy-search files and folders in the active conversation's workspace (automatically skipping `node_modules`, `.git`, `dist`, etc.) and insert atomic `@filename` pills that serialize to Antigravity's `@[fullPath]` reference syntax.
    - Type **`/`** (or click the `/` toolbar button) to browse installed **Antigravity Skills** (workspace `.agents/skills`, user global skills, installed plugin skills, and built-in skills) alongside built-in client slash commands (`/plan`, `/compact`, `/swarm`, etc., clearly badged with a copy-hint reminder when client-side composer interception is required).
-3. **Real Antigravity Session Titles & Hover Detail Card**
-   - Tracks up to 12 concurrent conversations independently by `conversationId` (per-session abort controllers, trigger queues, predictions, and unsent drafts).
-   - Displays each conversation's **real Antigravity title** (resolved from local `annotations/<id>.pbtxt` / `conversation_summaries.db`) on the multi-session switcher bar; hovering or focusing any tab opens a smooth floating detail card showing the **full title, live status, recent prompt excerpt, and workspace directory**.
+3. **Real Antigravity Session Titles, Auto-Following & Dropdown Manager**
+   - Tracks up to **50** concurrent conversations independently by `conversationId` (per-session abort controllers, trigger queues, predictions, and unsent drafts) inside a compact **searchable dropdown session selector** (search bar appears automatically above 5 sessions).
+   - Automatically follows your active conversation via `annotations/<id>.pbtxt` `last_user_view_time` (releasing stale manual pins on switch) and resolves real Antigravity titles with recent prompt excerpts and workspace paths.
+   - Supports **1-click physical per-session deletion** from the dropdown bar/rows (`delete_session_predictions`), **auto-purges** records when a conversation is deleted in Antigravity, and stores ephemeral prediction state inside `<pluginRoot>/.runtime/` so uninstalling the plugin removes everything cleanly.
 4. **Fluid Motion & Native Host Theme Synchronization**
    - Layered canvas + elevated card hierarchy synced dynamically to Antigravity's light, dark, and custom themes via MCP Apps host CSS variables (`--color-*`), `data-theme`, `color-scheme`, and `light-dark()` fallbacks.
    - Staggered suggestion card entrances, diagonal shimmer loading skeletons, animated top-layer popovers, sliding pill segmented controls, draft arrival highlight pulse, and full `prefers-reduced-motion` support.
 5. **4 Hot-Swappable Prediction Backends (No Restart Required)**
-   - **Subscription Models via `agy` CLI (Default)**: Maintains a pre-warmed persistent `agy --input-format stream-json --output-format stream-json --disable-slash-commands` worker in an isolated temp directory (with 12-turn / 15-min idle recycling, graceful EOF + process-tree cleanup, and one-shot fallback) cutting warm latency from ~20s cold starts down to ~4s without polluting the main conversation. Dynamically picks the first model from `agy models` (never hardcodes a model slug) and performs two-stage CLI install/login preflight checks.
+   - **Subscription Models via `agy` CLI (Default)**: Launches an on-demand `agy --input-format stream-json --output-format stream-json --disable-slash-commands` worker in an isolated temp directory (with passive recursion guard, 12-turn / 3-min idle tree-kill cleanup, stale temp sweep, and one-shot fallback), keeping idle memory down to a single ~35–60 MB MCP server with zero idle CLI processes while avoiding main conversation pollution. Dynamically picks the first model from `agy models` (never hardcodes a model slug) and performs two-stage CLI install/login preflight checks.
    - **Main Agent → Side Panel Draft Box**: Zero external dependencies; the active agent pushes candidates to the draft panel via `publish_suggestions`.
    - **Main Agent → Native Choice Card**: Zero external dependencies; triggers Antigravity's native `ask_question` choice card directly in chat (App / CLI / IDE).
    - **Custom External API**: Supports Google Gemini native REST API, OpenAI-compatible endpoints (OpenAI, DeepSeek, OpenRouter, local Ollama / LM Studio, etc.), and Anthropic Messages API with 1-click presets, masked key storage (`0600` permissions), and connection testing.
@@ -83,12 +84,12 @@ The prebuilt archive contains zero `node_modules` and zero native binaries — o
    - **Windows (PowerShell)**:
      ```powershell
      New-Item -ItemType Directory -Force "$env:USERPROFILE\.gemini\config\plugins" | Out-Null
-     Expand-Archive -Path .\prompt-predictor-v0.2.0.zip -DestinationPath "$env:USERPROFILE\.gemini\config\plugins" -Force
+     Expand-Archive -Path .\prompt-predictor-v0.2.1.zip -DestinationPath "$env:USERPROFILE\.gemini\config\plugins" -Force
      ```
    - **macOS / Linux**:
      ```bash
      mkdir -p ~/.gemini/config/plugins
-     unzip -o prompt-predictor-v0.2.0.zip -d ~/.gemini/config/plugins/
+     unzip -o prompt-predictor-v0.2.1.zip -d ~/.gemini/config/plugins/
      ```
 3. Open Antigravity (if upgrading from an older version, restart the MCP server under **Plugins → Installed → Prompt Predictor → MCP → ⋮ → Restart** or restart Antigravity).
 
